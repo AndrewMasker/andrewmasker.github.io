@@ -60,15 +60,9 @@ KWM is my attempt at keeping the benefits of latent prediction while giving the 
 
 ### Knowledge World Model (KWM)
 
-There are two main ideas that make KWM distinct from many other JEPA-like world models. The first idea is to give the world model a persistent state $$\mathbf{K}$$ which holds the current knowledge or belief about the world: things like robot pose, object poses and velocities, what the agent should currently be observing, etc. Ideally, this will allow short-term memory and object permanence, not seen in world models whose state is composed of a short history of observations. The other main idea is to embed the world model into a Predict-Correct loop, similar to a Bayes or Kalman filter. This is what allows the knowledge state $$\mathbf{K}$$ to persist for long periods of time, with the Correct stage updating it with new observations.
+There are two main ideas that make KWM distinct from many other JEPA-like world models. The first idea is to give the world model a persistent state $$\mathbf{K}$$ which holds the current knowledge or belief about the world: things like robot pose, object poses/velocities, what the agent should currently be observing, etc. Ideally, this will allow for short-term memory and object permanence, not seen in world models whose state is composed of a short history of observations. The other main idea is to embed the world model into a Predict-Correct loop, similar to a Bayes or Kalman filter. This is what allows the knowledge state $$\mathbf{K}$$ to persist for long periods of time, with the Correct stage updating it with new observations.
 
-#### Time Notation
-
-At a given time step we have three main variables: the observation $$\mathbf{O}_t$$, the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The observation $$\mathbf{O}_t$$ precedes the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$ is taken after forming $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following action $$\mathbf{a}_t$$, and $$\mathbf{K}_{t+1}$$ is the knowledge updated with $$\mathbf{O}_{t+1}$$. This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it (robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one).
-
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> time notation. A timeline \(\mathbf{O}_0 \; \mathbf{K}_0 \; \mathbf{a}_0 \mid \mathbf{O}_1 \; \mathbf{K}_1 \; \mathbf{a}_1 \mid \dots\) with one filter step (\(\mathcal{P}\) then \(\mathcal{C}\)) bracketed as it crosses the boundary between steps.
-</div>
+Note: please see [here](#time-notation) for an explanation of the time notation.
 
 #### The Predict-Correct Loop
 
@@ -134,15 +128,15 @@ Because the output projection starts at exactly zero and the normalization is id
 
 #### Correction Model
 
-The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}_{t+1}$$ which is added to the prediction to yield the corrected state:
+The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}^\mathcal{C}_{t+1}=\mathcal{C}_{\Delta}\left(\mathbf{K}_t, \mathbf{O}_{t+1}\right)$$ which is added to the prediction to yield the corrected state:
 
 $$
-\mathbf{K}_{t+1} = \mathrm{norm}\left(\hat{\mathbf{K}}_{t+1} + \mathbf{\Delta}_{t+1}\right).
+\mathbf{K}_{t+1} = \mathrm{norm}\left(\hat{\mathbf{K}}_{t+1} + \mathcal{C}_{\Delta}\left(\mathbf{K}_t, \mathbf{O}_{t+1}\right)\right).
 $$
 
 This is the same role the innovation plays in a Kalman filter. When the predictor got things right, the correction should be zero, and the size of the correction is a direct measure of how surprised the model was.
 
-Inside the corrector, a perception readout $$\mathcal{R}$$ serves to distill information from observations before going into computationally expensive steps. It first takes observations $$\mathbf{O}_{t+1}$$ of different modalities (frozen DINOv2 visual patches and robot proprioception on Push-T) and embeds them into a shared space from which they can be queried. Each predicted knowledge token, along with a small set of learned global queries $$\mathbf{Q}^{\mathrm{glob}}$$, queries the embedded observation tokens through a single cross-attention layer. The predicted knowledge tokens should then be "looking" for information pertaining to themselves while the global queries provide global information even if the knowledge tokens weren't "looking". The outputs of this cross-attention step are perception tokens—per-knowledge-token readouts $$\mathbf{Z}_{t+1}^{\mathrm{obs}}$$ and global perception tokens $$\mathbf{Z}_{t+1}^{\mathrm{glob}}$$—to distinguish them from the raw observation tokens. After the readout head, each knowledge token is concatenated along the feature dimension (`||` in the diagram below) with its perception token and linearly projected from $$2d_K$$ back to $$d_K$$, while the global perception tokens receive learned role embeddings $$\mathbf{E}^{\mathrm{glob}}$$. The combined knowledge/perception tokens and global perception tokens are then processed together by a transformer, and a zero-initialized head produces the correction $$\mathbf{\Delta}_{t+1}$$ for the $$n_K$$ knowledge rows.
+Inside the corrector, a perception readout $$\mathcal{R}$$ serves to distill information from observations to reduce the number of tokens going into computationally expensive steps. It first takes observations $$\mathbf{O}_{t+1}$$ of different modalities (frozen DINOv2 visual patches and robot proprioception on Push-T) and embeds them into a shared space from which they can be queried. Each predicted knowledge token, along with a small set of learned global queries $$\mathbf{Q}^{\mathrm{glob}}$$, queries the embedded observation tokens through a single cross-attention layer. The predicted knowledge tokens should then be "looking" for information pertaining to themselves while the global queries provide information even if the knowledge tokens weren't "looking" where they should be. The outputs of this cross-attention step are perception tokens—per-knowledge-token readouts $$\mathbf{Z}_{t+1}^{\mathrm{obs}}$$ and global perception tokens $$\mathbf{Z}_{t+1}^{\mathrm{glob}}$$. After the readout head, each knowledge token is concatenated along the feature dimension (`||` in the diagram below) with its perception token and linearly projected from $$2d_K$$ back to $$d_K$$, while the global perception tokens receive learned role embeddings $$\mathbf{E}^{\mathrm{glob}}$$. The combined knowledge/perception tokens and global perception tokens are then processed together by a transformer, and a zero-initialized head produces the correction $$\mathbf{\Delta}^\mathcal{C}_{t+1}$$ for the $$n_K$$ knowledge rows.
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-12 mt-3 mt-md-0">
@@ -153,7 +147,7 @@ Inside the corrector, a perception readout $$\mathcal{R}$$ serves to distill inf
     The correction model. The perception readout \(\mathcal{R}\) reads the observation using the predicted knowledge tokens and learned global queries \(\mathbf{Q}^{\mathrm{glob}}\), concatenates (\(\|\)) each knowledge token with its readout \(\mathbf{Z}_{t+1}^{\mathrm{obs}}\), adds role embeddings \(\mathbf{E}^{\mathrm{glob}}\) to \(\mathbf{Z}_{t+1}^{\mathrm{glob}}\), mixes all tokens in a transformer, and writes a zero-initialized residual correction onto the prediction. Click to zoom.
 </div>
 
-One subtle issue with writing a continuous residual directly into the state is that the corrector could hide an arbitrary amount of detail in very small corrections, which would cost almost nothing under a distance-based loss. To put a price on the information the corrector brings in, Gaussian noise is added to the corrected state during training (after normalizing, so the corrector cannot just scale its output up to drown the noise out, and then re-normalized back onto the manifold). With fixed noise, the squared size of the correction behaves like a KL divergence, which bounds how much information a single step can bring in.
+One subtle issue with writing a continuous residual directly into the state is that the corrector could hide an arbitrary amount of detail in very small corrections, which would cost almost nothing under a distance-based loss. To put a price on the information the corrector brings in, Gaussian noise is added to the corrected state during training. This is done after normalization so that the corrector can't scale $$\Delta^\mathcal{C}_{t+1}$$ normal to the manifold to drown out noise; it is renormalized after noise is added. With fixed noise, the squared size of the correction behaves like a KL divergence, which bounds how much information a single step can bring in.
 
 #### Training the Filter
 
@@ -260,6 +254,14 @@ The first benchmark is fully observed Push-T, compared against DINO-WM. Both mod
 
 <div class="fig-todo">
   <strong>Figure placeholder (optional):</strong> diagnostics, e.g. correction size over an episode (large at the first step, small during smooth motion, spiking at contacts) and linear probes of T and pusher pose from \(\mathbf{K}\).
+</div>
+
+#### Time Notation
+
+At a given time step we have three main variables: the observation $$\mathbf{O}_t$$, the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The observation $$\mathbf{O}_t$$ precedes the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$ is taken after forming $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following action $$\mathbf{a}_t$$, and $$\mathbf{K}_{t+1}$$ is the knowledge updated with $$\mathbf{O}_{t+1}$$. This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it (robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one).
+
+<div class="fig-todo">
+  <strong>Figure placeholder:</strong> time notation. A timeline \(\mathbf{O}_0 \; \mathbf{K}_0 \; \mathbf{a}_0 \mid \mathbf{O}_1 \; \mathbf{K}_1 \; \mathbf{a}_1 \mid \dots\) with one filter step (\(\mathcal{P}\) then \(\mathcal{C}\)) bracketed as it crosses the boundary between steps.
 </div>
 
 ### Implementation
