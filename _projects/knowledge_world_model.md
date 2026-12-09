@@ -128,10 +128,10 @@ Because the output projection starts at exactly zero and the normalization is id
 
 #### Correction Model
 
-The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}^\mathcal{C}_{t+1}=\mathcal{C}_{\Delta}\left(\mathbf{K}_t, \mathbf{O}_{t+1}\right)$$ which is added to the prediction to yield the corrected state:
+The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}^\mathcal{C}_{t+1}=\mathcal{C}_{\Delta}\left(\hat{\mathbf{K}}_{t+1}, \mathbf{O}_{t+1}\right)$$ which is added to the prediction to yield the corrected state:
 
 $$
-\mathbf{K}_{t+1} = \mathrm{norm}\left(\hat{\mathbf{K}}_{t+1} + \mathcal{C}_{\Delta}\left(\mathbf{K}_t, \mathbf{O}_{t+1}\right)\right).
+\mathbf{K}_{t+1} = \mathrm{norm}\left(\hat{\mathbf{K}}_{t+1} + \mathcal{C}_{\Delta}\left(\hat{\mathbf{K}}_{t+1}, \mathbf{O}_{t+1}\right)\right).
 $$
 
 This is the same role the innovation plays in a Kalman filter. When the predictor got things right, the correction should be zero, and the size of the correction is a direct measure of how surprised the model was.
@@ -147,7 +147,7 @@ Inside the corrector, a perception readout $$\mathcal{R}$$ serves to distill inf
     The correction model. The perception readout \(\mathcal{R}\) reads the observation using the predicted knowledge tokens and learned global queries \(\mathbf{Q}^{\mathrm{glob}}\), concatenates (\(\|\)) each knowledge token with its readout \(\mathbf{Z}_{t+1}^{\mathrm{obs}}\), adds role embeddings \(\mathbf{E}^{\mathrm{glob}}\) to \(\mathbf{Z}_{t+1}^{\mathrm{glob}}\), mixes all tokens in a transformer, and writes a zero-initialized residual correction onto the prediction. Click to zoom.
 </div>
 
-One subtle issue with writing a continuous residual directly into the state is that the corrector could hide an arbitrary amount of detail in very small corrections, which would cost almost nothing under a distance-based loss. To put a price on the information the corrector brings in, Gaussian noise is added to the corrected state during training. This is done after normalization so that the corrector can't scale $$\Delta^\mathcal{C}_{t+1}$$ normal to the manifold to drown out noise; it is renormalized after noise is added. With fixed noise, the squared size of the correction behaves like a KL divergence, which bounds how much information a single step can bring in.
+One subtle issue with writing a continuous residual directly into the state is that the corrector could hide an arbitrary amount of detail in very small corrections, which would cost almost nothing under a distance-based loss. To put a price on the information the corrector brings in, Gaussian noise is added to the corrected state during training. This is done after normalization so that the corrector can't scale $$\mathbf{\Delta}^\mathcal{C}_{t+1}$$ normal to the manifold to drown out noise; it is renormalized after noise is added. With fixed noise, the squared size of the correction behaves like a KL divergence, which bounds how much information a single step can bring in.
 
 #### Training the Filter
 
@@ -166,35 +166,35 @@ $$
 
 The dynamics loss $$\mathcal{L}_{\mathrm{dyn}}$$ trains the predictor to anticipate the corrector, and the lighter representation loss $$\mathcal{L}_{\mathrm{rep}}$$ keeps the corrector's corrections small, so it only writes in what the predictor could not have known without forcing the corrector to ignore observations just to make prediction easier. The floor $$\tau$$ (a "free distance") stops the representation loss from pushing the corrections all the way to zero, at which point the corrector would stop using observations at all.
 
-Training runs on short windows of an episode. The first step is a closed-loop rollout; the filter steps through the window with the executed actions and real observations, from which $$\mathcal{L}_{\mathrm{dyn}}$$ and $$\mathcal{L}_{\mathrm{rep}}$$ are calculated. Then, from states along that closed-loop trajectory, the predictor is rolled out open-loop for several steps with no corrections, and a loss $$\mathcal{L}_\mathrm{match}$$ between the imagined states and the closed-loop states is taken. This latent overshooting is what keeps multi-step rollouts accurate, since planning only ever uses the predictor on its own output. A small proprioception readout also predicts the robot's measured state from $$\mathbf{K}$$, and losses $$\mathcal{L}_\mathrm{prop,open}$$ and $$\mathcal{L}_\mathrm{prop,closed}$$ are calculated between the readout values and their ground truth.
+Training runs on short windows of an episode. The first step is a closed-loop rollout; the filter steps through the window with the executed actions and real observations, from which $$\mathcal{L}_{\mathrm{dyn}}$$ and $$\mathcal{L}_{\mathrm{rep}}$$ are calculated. Then, from states along that closed-loop trajectory, the predictor is rolled out open-loop for several steps with no corrections, and a loss $$\mathcal{L}_\mathrm{match}$$ between the imagined states and the closed-loop states is taken. This latent overshooting is what keeps multi-step rollouts accurate, since planning only ever uses the predictor on its own output.
 
 There is also a variance loss $$\mathcal{L}_\mathrm{var}$$ taken over the batch to promote diversity of both the knowledge and perception tokens.
 
-None of these losses stop the model from collapsing on their own: proprioception only grounds the robot's own state (not the objects in the scene), and the variance term alone can be satisfied by arbitrary noise. A constant or visually ungrounded $$\mathbf{K}$$ still satisfies the dynamics and representation losses, which brings us to the next section.
+None of these filter losses tie $$\mathbf{K}$$ to observations on their own: the dynamics and representation losses only ask the predictor and corrector to agree, and the variance term alone can be satisfied by arbitrary noise. A constant or ungrounded $$\mathbf{K}$$ still satisfies the filter objective, which brings us to the next section.
 
 ### Preventing Collapse
 
 The filter losses above only ask the predictor and corrector to agree with each other. Without anything else, the perception readout can map every observation to the same thing and the predictor and corrector happily agree on a constant knowledge state. Something has to tie $$\mathbf{K}$$ to what the agent actually observes and knows.
 
-While KWM's predict-correct filter is consistent, two different ways to prevent collapse are proposed. They can be compared cleanly with everything else held fixed (same predictor, corrector, proprioception readout, variance loss, filter losses, frozen DINOv2 features, and optimizer).
+While KWM's predict-correct filter is consistent, two different ways to prevent collapse are proposed. They can be compared cleanly with everything else held fixed (same predictor, corrector, variance loss, filter losses, frozen DINOv2 features, and optimizer).
 
-#### Patch Grounding: Semi-Generative Decoding of Frozen Patch Features
+#### Patch Grounding: Semi-Generative Decoding of Observations
 
-The first approach (`kwm_patch` in the code) adds a decoder $$\mathcal{D}$$ that predicts the frozen DINOv2 patch features of the current observation from the knowledge state. It is semi-generative: the model has to reconstruct the observation, so it cannot throw information away, but it reconstructs it in a frozen pretrained feature space rather than in pixels. Since the DINOv2 encoder is frozen, the targets cannot move, and a collapsed $$\mathbf{K}$$ would simply fail to reconstruct anything.
+The first approach (`kwm_patch` in the code) grounds $$\mathbf{K}$$ by reconstructing the observation $$\mathbf{O}_t$$: a patch decoder $$\mathcal{D}$$ predicts the frozen DINOv2 visual patch features, and a small proprioception readout head predicts the robot's measured state (position and velocity on Push-T). It is semi-generative: the model has to reconstruct the observation, so it cannot throw information away, but it reconstructs visual observations in a frozen pretrained feature space rather than in pixels. Since the DINOv2 encoder is frozen and proprioception comes directly from sensors, the targets cannot move, and a collapsed $$\mathbf{K}$$ would simply fail to reconstruct anything.
 
-The decoder builds one query per patch from that patch's fixed 2D position embedding, and these queries cross-attend into the knowledge tokens through a small transformer before a linear head maps them to DINOv2's feature width. There is no self-attention between patch queries, so each patch is decoded independently. This means the cost is linear in the number of patches, and decoding a random subset of patches gives exactly the same result for those patches as decoding them all. During training, only a random subset of patches (64 of the 14×14 = 196 patches by default) is decoded per state:
+The patch decoder builds one query per patch from that patch's fixed 2D position embedding, and these queries cross-attend into the knowledge tokens through a small transformer before a linear head maps them to DINOv2's feature width. There is no self-attention between patch queries, so each patch is decoded independently. This means the cost is linear in the number of patches, and decoding a random subset of patches gives exactly the same result for those patches as decoding them all. During training, only a random subset of patches (64 of the 14×14 = 196 patches by default) is decoded per state:
 
 $$
 \mathcal{L}_{\mathrm{rec}} = \frac{1}{M} \sum_{j \in \mathcal{M}} \left\lVert \mathcal{D}\left(\mathbf{K}_t, j\right) - \mathrm{LN}\left(\mathbf{o}_t^{j}\right) \right\rVert^2,
 $$
 
-where $$\mathcal{M}$$ is the random set of $$M$$ patch indices, $$\mathbf{o}_t^{j}$$ is the frozen feature of patch $$j$$, and $$\mathrm{LN}$$ is a parameter-free layer norm on the target so the loss starts on a sensible scale. The same loss is applied to the open-loop imagined states against the real future observations, which grounds the predictor's rollouts as well.
+where $$\mathcal{M}$$ is the random set of $$M$$ patch indices, $$\mathbf{o}_t^{j}$$ is the frozen feature of patch $$j$$, and $$\mathrm{LN}$$ is a parameter-free layer norm on the target so the loss starts on a sensible scale. Alongside $$\mathcal{L}_{\mathrm{rec}}$$, a proprioception reconstruction loss $$\mathcal{L}_{\mathrm{prop}}$$ compares the proprioception readout against the robot's measured state. Both losses are applied to the closed-loop states and to the open-loop imagined states against the real future observations, which grounds the predictor's rollouts as well.
 
 <div class="fig-todo">
   <strong>Figure placeholder:</strong> the patch decoder \(\mathcal{D}\). A grid of patch position queries cross-attending into \(\mathbf{K}\), the decoded patch features, and the frozen DINOv2 targets with the random training subset highlighted.
 </div>
 
-For planning, the final imagined state is decoded at every patch and compared to the goal image's DINOv2 features (plus an optional proprioception term), which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
+For planning, the final imagined state is decoded at every patch and compared to the goal image's DINOv2 features (plus an optional proprioception term from the proprioception readout), which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
 
 The trade-off is that the knowledge state has to carry enough information to reconstruct every patch, including the ones that do not matter or cannot be predicted. On Push-T, with its clean fixed background, that is cheap. In a cluttered or changing scene, it means spending capacity on things the planner does not care about.
 
@@ -204,9 +204,9 @@ The trade-off is that the knowledge state has to carry enough information to rec
 
 #### Full JEPA: RDMReg Collapse Prevention
 
-The second approach (`kwm_lp`, currently in progress) drops the decoder entirely and makes KWM a full JEPA. It follows the recent <a href="https://arxiv.org/abs/2608.22764">LpWM</a> and <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> line of work, where collapse is prevented by forcing the distribution of learned embeddings to match a fixed target distribution, rather than by reconstructing anything.
+The second approach (`kwm_lp`, currently in progress) drops observation reconstruction entirely—both patch decoding and the proprioception readout—and makes KWM a full JEPA. It follows the recent <a href="https://arxiv.org/abs/2608.22764">LpWM</a> and <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> line of work, where collapse is prevented by forcing the distribution of learned embeddings to match a fixed target distribution, rather than by reconstructing anything.
 
-A tempting shortcut would be to put that distribution matching directly on $$\mathbf{K}$$. That does not work in a filter. Because $$\mathbf{K}_{t+1}$$ has a path from $$\mathbf{K}_t$$ and $$\mathbf{a}_t$$ through the predictor, the predictor could produce a well-distributed but entirely made-up trajectory while the corrector ignores the observation and outputs zero correction. Every loss would be satisfied and nothing would be grounded. The fix is a separate, stateless target encoder $$\mathcal{E}$$ that sees only a single observation,
+A tempting shortcut would be to put that distribution matching directly on $$\mathbf{K}$$. That does not work in a filter. Because $$\mathbf{K}_{t+1}$$ has a path from $$\mathbf{K}_t$$ and $$\mathbf{a}_t$$ through the predictor, the predictor could produce a well-distributed but entirely made-up trajectory while the corrector ignores the observation and outputs zero correction. Every loss would be satisfied and nothing would be grounded. The fix is a separate, stateless target encoder $$\mathcal{E}$$ that sees only a single observation $$\mathbf{O}_{t+1}$$ (both frozen DINOv2 visual patches and robot proprioception on Push-T),
 
 $$
 \mathbf{e}_{t+1} = \mathcal{E}\left(\mathbf{O}_{t+1}\right),
@@ -230,9 +230,9 @@ $$
   <strong>Figure placeholder:</strong> the \(L_p\) grounding path. \(\mathbf{O}_{t+1}\) into the stateless encoder \(\mathcal{E}\) giving \(\mathbf{e}_{t+1}\) (with RDMReg on the batch), and \(\hat{\mathbf{K}}_{t+1}\) into the head \(\mathcal{H}\) giving \(\hat{\mathbf{e}}_{t+1}\), with the grounding loss between them. Could also be added as a second panel to the filter loop figure.
 </div>
 
-Planning becomes cheaper too: the goal image is encoded once into $$\mathbf{e}_g = \mathcal{E}(\mathbf{O}_g)$$, and each imagined final state is scored with $$\lVert \mathcal{H}(\hat{\mathbf{K}}_{t+H}) - \mathbf{e}_g \rVert$$, with no decoder in the planning loop.
+Planning becomes cheaper too: the goal observation (image and proprioception) is encoded once into $$\mathbf{e}_g = \mathcal{E}(\mathbf{O}_g)$$, and each imagined final state is scored with $$\lVert \mathcal{H}(\hat{\mathbf{K}}_{t+H}) - \mathbf{e}_g \rVert$$, with no decoder or separate proprioception head in the planning loop.
 
-To keep the comparison against patch grounding clean, the first `kwm_lp` experiments keep everything else identical, including running $$\mathcal{E}$$ on the same frozen DINOv2 patch features. Bigger changes, like learning the encoder end-to-end from pixels or making $$\mathbf{K}$$ itself sparse, will come as separate experiments.
+To keep the comparison against patch grounding clean, the first `kwm_lp` experiments keep the filter and observation inputs identical, including feeding the same frozen DINOv2 patch features and proprioception into $$\mathcal{E}$$. Bigger changes, like learning the encoder end-to-end from pixels or making $$\mathbf{K}$$ itself sparse, will come as separate experiments.
 
 ### Results
 
@@ -256,7 +256,7 @@ The first benchmark is fully observed Push-T, compared against DINO-WM. Both mod
   <strong>Figure placeholder (optional):</strong> diagnostics, e.g. correction size over an episode (large at the first step, small during smooth motion, spiking at contacts) and linear probes of T and pusher pose from \(\mathbf{K}\).
 </div>
 
-#### Time Notation
+### Time Notation
 
 At a given time step we have three main variables: the observation $$\mathbf{O}_t$$, the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The observation $$\mathbf{O}_t$$ precedes the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$ is taken after forming $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following action $$\mathbf{a}_t$$, and $$\mathbf{K}_{t+1}$$ is the knowledge updated with $$\mathbf{O}_{t+1}$$. This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it (robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one).
 
