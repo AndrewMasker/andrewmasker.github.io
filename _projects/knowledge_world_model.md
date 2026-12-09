@@ -10,11 +10,6 @@ related_publications: true
 
 {% include project_summary_style.liquid %}
 
-{% comment %}
-  Temporary figure placeholders. Each one marks a spot where a figure should go and
-  says what it should show. Replace the whole <div class="fig-todo"> with a figure
-  include once the figure exists, then delete this style block when none are left.
-{% endcomment %}
 <style>
   .fig-todo {
     border: 2px dashed var(--global-divider-color);
@@ -82,7 +77,7 @@ $$
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-10 mt-3 mt-md-0">
-        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/filter_loop.svg" url="https://andrewmasker.com/technical-media/kwm/website/filter_loop.svg" avoid_scaling=true title="KWM predict-correct loop" class="img-fluid" %}
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/filter_loop.png" url="https://andrewmasker.com/technical-media/kwm/website/filter_loop.png" avoid_scaling=true title="KWM predict-correct loop" class="img-fluid" %}
     </div>
 </div>
 <div class="caption">
@@ -93,7 +88,7 @@ Action sequences can then be planned with open-loop rollouts of the predictor an
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-12 mt-3 mt-md-0">
-        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/planning_rollout.svg" url="https://andrewmasker.com/technical-media/kwm/website/planning_rollout.svg" avoid_scaling=true title="KWM planning rollout" class="img-fluid" %}
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/planning_rollout.png" url="https://andrewmasker.com/technical-media/kwm/website/planning_rollout.png" avoid_scaling=true title="KWM planning rollout" class="img-fluid" %}
     </div>
 </div>
 <div class="caption">
@@ -144,7 +139,7 @@ Inside the corrector, a perception readout $$\mathcal{R}$$ first looks at the ob
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-12 mt-3 mt-md-0">
-        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/correct_step.svg" url="https://andrewmasker.com/technical-media/kwm/website/correct_step.svg" avoid_scaling=true title="KWM correction model" class="img-fluid" %}
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/correct_step.png" url="https://andrewmasker.com/technical-media/kwm/website/correct_step.png" avoid_scaling=true title="KWM correction model" class="img-fluid" %}
     </div>
 </div>
 <div class="caption">
