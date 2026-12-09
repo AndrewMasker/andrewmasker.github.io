@@ -51,9 +51,9 @@ On the contrary, world models are designed explicitly such that planning can be 
 
 One large category of world modeling approaches use generative methods. While this is a rather diverse set of techniques, an overarching theme is prediction within the space of observations, requiring a generative architecture to predict pixels, single frames, or video segments. Due to the training targets being actual observations, training can't easily collapse, no details get thrown away, and results are highly interpretable as you can simply look at the predictions. The downside is that a lot of capacity and compute goes into details that do not matter for the task, like the exact texture of a table or the flicker of a light, and planning means generating many imagined futures in a very high dimensional space.
 
-Another category is composed of more JEPA-style, latent world modeling approaches. The idea, following the Joint Embedding Predictive Architecture (<a href="https://openreview.net/forum?id=BZ5a1r-kVsf">JEPA</a>) proposed by LeCun, is to encode observations into a learned latent space and make predictions there instead of in pixel space. The model is free to throw away whatever it cannot or does not need to predict, which keeps the representation compact and makes long rollouts and planning much cheaper. The catch is collapse: if the model is only asked to make its predicted latent match the encoded latent, the easiest solution is to map everything to a constant, which is perfectly predictable and completely useless. Every latent world model needs some mechanism to prevent this, and much of the design space comes down to how that is done (more on this [below](#preventing-collapse)).
+Another category is composed of more JEPA-style, latent world modeling approaches. The idea, following the Joint Embedding Predictive Architecture (<a href="https://openreview.net/forum?id=BZ5a1r-kVsf">JEPA</a>) proposed by LeCun, is to encode observations into a learned latent space and make predictions there instead of in pixel space. The model is free to throw away whatever it cannot or does not need to predict, which keeps the representation compact and makes long rollouts and planning much cheaper. The catch is collapse: if the model is only asked to make its predicted latent match the encoded latent, the easiest solution is to map everything to a constant, which is perfectly predictable but completely useless. Every latent world model needs some mechanism to prevent this, and much of the design comes down to how that is done (more on this [below](#preventing-collapse)).
 
-<a href="https://arxiv.org/abs/2411.04983">DINO-WM</a> is a good example of the latent approach. It sidesteps collapse by using a frozen, pretrained DINOv2 encoder, so the latent targets are fixed, and trains a transformer to predict the next frame's patch features from the last few frames' patch features and the action. It plans well on tasks like Push-T, but its state is just a short window of observations. There is no persistent memory of anything outside that window, and every planning step has to push hundreds of patch tokens per frame through the predictor.
+<a href="https://arxiv.org/abs/2411.04983">DINO-WM</a> is a good example of the latent approach. It sidesteps collapse by using a frozen, pretrained DINOv2 encoder, so the latent targets are fixed, and trains a transformer to predict the next frame's patch features from a short history of previous patch features and a potential action. It plans well on tasks like Push-T, but its state is just a short window of observations, meaning there is no persistent memory of anything outside that window, and every planning step has to push hundreds of patch tokens per frame through the predictor.
 
 KWM is my attempt at keeping the benefits of latent prediction while giving the model an actual state: a compact belief about the world that persists over time and is updated as new observations come in, much like the state estimate in a classical filter.
 
@@ -61,7 +61,7 @@ KWM is my attempt at keeping the benefits of latent prediction while giving the 
 
 Note: See [here](#time-notation) for an overview of the time notation.
 
-There are two main ideas that make KWM distinct from many other JEPA-like world models. The first idea is to give the world model a persistent state $$\mathbf{K}$$ which holds the current knowledge or belief about the world: things like robot pose, world state, what the agent should currently be seeing, etc. Ideally, this will allow short term memory and object permanence, not seen in world models whose state is composed of a short history of observations. The other main idea is to embed the world model into a Predict-Correct loop, similar to a Bayes or Kalman filter. This is what allows the knowledge state $$\mathbf{K}$$ to persist for long periods of time, with the Correct stage updating it with new observations.
+There are two main ideas that make KWM distinct from many other JEPA-like world models. The first idea is to give the world model a persistent state $$\mathbf{K}$$ which holds the current knowledge or belief about the world: things like robot pose, world state, what the agent should currently be observing, etc. Ideally, this will allow short term memory and object permanence, not seen in world models whose state is composed of a short history of observations. The other main idea is to embed the world model into a Predict-Correct loop, similar to a Bayes or Kalman filter. This is what allows the knowledge state $$\mathbf{K}$$ to persist for long periods of time, with the Correct stage updating it with new observations.
 
 As the method follows a Predict-Correct filter structure, it is composed of two core models: the predictor $$\mathcal{P}$$ and the corrector $$\mathcal{C}$$. The predictor predicts the next knowledge state from the current knowledge state and a potential action with
 
@@ -74,6 +74,8 @@ The corrector corrects the predicted knowledge state with observations $$\mathbf
 $$
 \mathbf{K}_{t+1} = \mathcal{C}\left(\hat{\mathbf{K}}_{t+1} , \mathbf{O}_{t+1}\right).
 $$
+
+Below you can see a figure demonstrating the filter loop, though it should be noted that there is no hard constraint on the number of predictions nor corrections in a single pass. One could imagine multiple predictions in a row during rollout if observations are not available.
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-10 mt-3 mt-md-0">
@@ -95,7 +97,7 @@ Action sequences can then be planned with open-loop rollouts of the predictor an
     Planning with KWM. Starting from the current knowledge state, the predictor is applied to its own output once per candidate action, with no observations, and the final imagined state is scored against the goal.
 </div>
 
-The important thing here is that the predictor never sees an observation. Everything it needs to imagine the future has to already be in $$\mathbf{K}$$, which is exactly what makes $$\mathbf{K}$$ a state rather than a summary of recent frames.
+The important thing here is that the predictor never sees an observation. Everything it needs to imagine the future has to already be in $$\mathbf{K}$$ or it will not be able to predict the future.
 
 #### The Knowledge State
 
@@ -105,19 +107,15 @@ $$
 \mathbf{K}_t = \left\{\mathbf{k}_t^{1}, \dots, \mathbf{k}_t^{N_k}\right\}, \qquad \mathbf{k}_t^{i} \in \mathbb{R}^{d}.
 $$
 
-Being a set means the index of a token carries no meaning on its own; the content of the token says what it holds. Both the predictor and corrector are built from attention without any positional embeddings on $$\mathbf{K}$$, so they treat the tokens symmetrically. Each token still keeps its identity over time though, since both models update every token in place: token $$i$$ of the prediction $$\hat{\mathbf{K}}_{t+1}$$ is the same token as token $$i$$ of the corrected state $$\mathbf{K}_{t+1}$$. This makes comparing the two trivial, with no matching step needed.
+Being a set means the index of a token carries no meaning on its own; the content of the token says what it holds. While this may seem like an inconsequntial choice, it will eventually allow for more knowledge tokens to be added during inference time if the current set saturates. Both the predictor and corrector are built from attention without any positional embeddings on $$\mathbf{K}$$, so they treat the tokens symmetrically. Each token still keeps its identity over time though, since both models update every token in place: token $$i$$ of the prediction $$\hat{\mathbf{K}}_{t+1}$$ is the same token as token $$i$$ of the corrected state $$\mathbf{K}_{t+1}$$. This makes comparing the two trivial, with no matching step needed.
 
 After every update, each token is passed through a parameter-free normalization (RMSNorm by default), which keeps repeated application of the predictor from drifting $$\mathbf{K}$$ off to regions it was never trained on and puts distances between states on a fixed scale.
 
-To start an episode, $$\mathbf{K}_0$$ is initialized as random noise (projected onto the normalized manifold) and refined by applying the corrector a few times to the first observation $$\mathbf{O}_0$$. The random start breaks the symmetry between tokens, so they can specialize to different content, and since nothing is tied to a specific token index the number of tokens could be changed without retraining.
-
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> initializing the belief. Random tokens on the left, a few repeated applications of \(\mathcal{C}\) on \(\mathbf{O}_0\), and \(\mathbf{K}_0\) on the right. Optionally, decoded patches (or attention maps) after each refinement step showing the scene being pulled in.
-</div>
+To start an episode, $$\mathbf{K}_0$$ is initialized as random noise (projected onto the normalized manifold) and refined by applying the corrector a few times to the first observation $$\mathbf{O}_0$$. The random start breaks the symmetry between tokens, so they can specialize to different content, and since nothing is tied to a specific token index the number of tokens could be changed without retraining. This is one aspect of the current architecture that may need to be revisted to ensure that the tokens are capable of specializing when starting from random noise, as current results do not show specialization of knowledge tokens (which is likely due to the simple nature of the task, but that needs to be verified).
 
 #### Prediction Model
 
-The predictor rolls the knowledge state forward given an action, with no observation. The action chunk is embedded into a handful of action tokens, concatenated with the knowledge tokens, and the whole set is passed through a self-attention transformer. The knowledge rows of the output are projected through a zero-initialized linear layer to give a residual update, which is added to $$\mathbf{K}_t$$ and normalized:
+The predictor rolls the knowledge state forward given a potential action, with no observation. The action chunk is embedded into a handful of action tokens, concatenated with the knowledge tokens along the set dimension, and the whole set is passed through a self-attention transformer. The knowledge rows of the output are projected through a zero-initialized linear layer to give a residual update, which is added to $$\mathbf{K}_t$$ and normalized:
 
 $$
 \hat{\mathbf{K}}_{t+1} = \mathrm{norm}\left(\mathbf{K}_t + \mathcal{P}_{\Delta}\left(\mathbf{K}_t, \mathbf{a}_t\right)\right).
@@ -127,7 +125,7 @@ Because the output projection starts at exactly zero and the normalization is id
 
 #### Correction Model
 
-The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}_{t+1}$$ which is written directly onto the prediction:
+The corrector takes the predicted state for the action that was actually taken and corrects it with the observation that followed. Rather than rebuilding the state from scratch, it outputs a residual correction $$\mathbf{\Delta}_{t+1}$$ which is added to the prediction to yield the corrected state:
 
 $$
 \mathbf{K}_{t+1} = \mathrm{norm}\left(\hat{\mathbf{K}}_{t+1} + \mathbf{\Delta}_{t+1}\right).
@@ -135,7 +133,7 @@ $$
 
 This is the same role the innovation plays in a Kalman filter. When the predictor got things right, the correction should be zero, and the size of the correction is a direct measure of how surprised the model was.
 
-Inside the corrector, a perception readout $$\mathcal{R}$$ first looks at the observation. Each predicted knowledge token queries the observation tokens (frozen DINOv2 patch features plus the robot's proprioception) through a single cross-attention layer, so each token looks where it expects its own content to be. A small set of learned global queries reads the observation alongside them, to catch anything no knowledge token asked for. Each knowledge token is then paired with what it read, the pairs and global tokens are mixed by a transformer, and a zero-initialized head produces the correction.
+Inside the corrector, a perception readout $$\mathcal{R}$$ which serves to distill information from observations before going into computationally expensive steps. It first takes observations of different modalities and embeds them into a shared space from which they can be queried. Each predicted knowledge token, along with some learned global queries, can query the embedded observation tokens through a single cross-attention layer. The predicted knowledge tokens should then be "looking" for information pertaining to themselves while the global queries provide global information even if the knowledge tokens weren't "looking". The outputs of this cross attention step are perception tokens $$\mathbf{Z}$$, to distingush them from the observation tokens. After the readout head, each knowledge token is concatented with what its perception token and projected back to its initial dimension. The combined knowledge/perception tokens and global perception tokens are then processed by a transformer, and a zero-initialized head produces the correction.
 
 <div class="row justify-content-sm-center">
     <div class="col-sm-12 mt-3 mt-md-0">
@@ -165,23 +163,15 @@ $$
 
 The dynamics loss $$\mathcal{L}_{\mathrm{dyn}}$$ trains the predictor to anticipate the corrector, and the representation loss $$\mathcal{L}_{\mathrm{rep}}$$ keeps the corrector's corrections small, so it only writes in what the predictor could not have known. The floor $$\tau$$ (a "free distance") stops the representation loss from pushing the corrections all the way to zero, at which point the corrector would stop using observations at all.
 
-Training runs on short windows of an episode. In the closed loop, the filter steps through the window with the executed actions and real observations. Then, from states along that closed-loop trajectory, the predictor is rolled open-loop for several steps with no corrections, and those imagined states are matched to the closed-loop states at the same times. This latent overshooting is what keeps multi-step rollouts accurate, since planning only ever uses the predictor on its own output. A small proprioception readout also predicts the robot's measured state from $$\mathbf{K}$$, in both the closed and open loops.
+Training runs on short windows of an episode. The first step is a closed loop rollout; the filter steps through the window with the executed actions and real observations, from which $$\mathcal{L}_{\mathrm{dyn}}$$ and $$\mathcal{L}_{\mathrm{rep}}$$ are calculated. Then, from states along that closed-loop trajectory, the predictor is rolled open-loop for several steps with no corrections, and a loss $$\mathcal{L}_\mathrm{match}$$ between the imagined states and the closed-loop states is taken. This latent overshooting is what keeps multi-step rollouts accurate, since planning only ever uses the predictor on its own output. A small proprioception readout also predicts the robot's measured state from $$\mathbf{K}$$, and losses $$\mathcal{L}_\mathrm{prop,open}$$ and $$\mathcal{L}_\mathrm{prop,closed}$$ are calculated between the read-out values and their ground truths.
 
-None of these losses stop the model from collapsing though. A constant $$\mathbf{K}$$ satisfies the dynamics and representation losses perfectly, which brings us to the next section.
+There is also a variance loss $$\mathcal{L}_\mathrm{var}$$ taken over the batch to promote diversity of both the knowledge and perception tokens.
 
-### Time Notation
-
-At a given time step we have three main variables: the observation $$\mathbf{O}_t$$, the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The time convention is as follows. The observation $$\mathbf{O}_t$$ is the observation that precedes the knowledge $$\mathbf{K}_t$$. The action $$\mathbf{a}_t$$ is the action taken after knowing the knowledge $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following the taking of action $$\mathbf{a}_t$$ and $$\mathbf{K}_{t+1}$$ is the knowledge that follows from the observation $$\mathbf{O}_{t+1}$$. Below is a figure visualizing the time notation.
-
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> time notation. A timeline \(\mathbf{O}_0 \; \mathbf{K}_0 \; \mathbf{a}_0 \mid \mathbf{O}_1 \; \mathbf{K}_1 \; \mathbf{a}_1 \mid \dots\) with one filter step (\(\mathcal{P}\) then \(\mathcal{C}\)) bracketed as it crosses the boundary between steps.
-</div>
-
-This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it. Robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one.
+None of these losses stop the model from collapsing though (except for the proprioception and variance a little bit). A constant $$\mathbf{K}$$ satisfies the dynamics and representation losses perfectly, which brings us to the next section.
 
 ### Preventing Collapse
 
-The filter losses above only ask the predictor and corrector to agree with each other. Without anything else, the perception readout can map every observation to the same thing, the corrector goes blind, and the predictor and corrector happily agree on a constant knowledge state. Something has to tie $$\mathbf{K}$$ to what the agent actually sees.
+The filter losses above only ask the predictor and corrector to agree with each other. Without anything else, the perception readout can map every observation to the same thing and the predictor and corrector happily agree on a constant knowledge state. Something has to tie $$\mathbf{K}$$ to what the agent actually sees.
 
 KWM's predict-correct filter is shared between two different ways of doing this, so that they can be compared cleanly with everything else held fixed (same predictor, corrector, perception readout, proprioception readout, filter losses, frozen DINOv2 features, and optimizer). Two small backstops are also shared between both: the proprioception loss mentioned above, and a variance floor on $$\mathbf{K}$$ and the perception tokens across the batch.
 
@@ -262,6 +252,16 @@ The first benchmark is fully observed Push-T, compared against DINO-WM. Both mod
 <div class="fig-todo">
   <strong>Figure placeholder (optional):</strong> diagnostics, e.g. correction size over an episode (large at the first step, small during smooth motion, spiking at contacts) and linear probes of T and pusher pose from \(\mathbf{K}\).
 </div>
+
+### Time Notation
+
+At a given time step we have three main variables: the observation $$\mathbf{O}_t$$, the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The time convention is as follows. The observation $$\mathbf{O}_t$$ is the observation that precedes the knowledge $$\mathbf{K}_t$$. The action $$\mathbf{a}_t$$ is the action taken after knowing the knowledge $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following the taking of action $$\mathbf{a}_t$$ and $$\mathbf{K}_{t+1}$$ is the knowledge that follows from the observation $$\mathbf{O}_{t+1}$$. Below is a figure visualizing the time notation.
+
+<div class="fig-todo">
+  <strong>Figure placeholder:</strong> time notation. A timeline \(\mathbf{O}_0 \; \mathbf{K}_0 \; \mathbf{a}_0 \mid \mathbf{O}_1 \; \mathbf{K}_1 \; \mathbf{a}_1 \mid \dots\) with one filter step (\(\mathcal{P}\) then \(\mathcal{C}\)) bracketed as it crosses the boundary between steps.
+</div>
+
+This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it. Robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one.
 
 ### Implementation
 
