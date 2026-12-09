@@ -171,9 +171,9 @@ None of these losses stop the model from collapsing though (except for the propr
 
 ### Preventing Collapse
 
-The filter losses above only ask the predictor and corrector to agree with each other. Without anything else, the perception readout can map every observation to the same thing and the predictor and corrector happily agree on a constant knowledge state. Something has to tie $$\mathbf{K}$$ to what the agent actually sees.
+The filter losses above only ask the predictor and corrector to agree with each other. Without anything else, the perception readout can map every observation to the same thing and the predictor and corrector happily agree on a constant knowledge state. Something has to tie $$\mathbf{K}$$ to what the agent actually observes and knows.
 
-KWM's predict-correct filter is shared between two different ways of doing this, so that they can be compared cleanly with everything else held fixed (same predictor, corrector, perception readout, proprioception readout, filter losses, frozen DINOv2 features, and optimizer). Two small backstops are also shared between both: the proprioception loss mentioned above, and a variance floor on $$\mathbf{K}$$ and the perception tokens across the batch.
+While KWM's predict-correct filter is consistent, two different ways to prevent collapse are proposed. They can be compared cleanly with everything else held fixed (same predictor, corrector, proprioception readout, variance loss, filter losses, frozen DINOv2 features, and optimizer).
 
 #### Patch Grounding: Semi-Generative Decoding of Frozen Patch Features
 
