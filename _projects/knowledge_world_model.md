@@ -147,7 +147,7 @@ Inside the corrector, a perception readout $$\mathcal{R}$$ serves to distill inf
     The correction model. The perception readout \(\mathcal{R}\) reads the observation using the predicted knowledge tokens and learned global queries \(\mathbf{Q}^{\mathrm{glob}}\), concatenates (\(\|\)) each knowledge token with its readout \(\mathbf{Z}_{t+1}^{\mathrm{obs}}\), adds role embeddings \(\mathbf{E}^{\mathrm{glob}}\) to \(\mathbf{Z}_{t+1}^{\mathrm{glob}}\), mixes all tokens in a transformer, and writes a zero-initialized residual correction onto the prediction. Click to zoom.
 </div>
 
-One subtle issue with penalizing a continuous residual using an $$L_2$$ distance is that, in a noiseless continuous space, $$L_2$$ distance has no intrinsic correlation with the amount of information between two vectors. Because neural networks can amplify arbitrarily small perturbations, arbitrarily large amounts of information can be condensed into tiny $$L_2$$ distances between tokens. This means that our token-based losses like $$\mathcal{L}_\mathrm{dyn}$$ and $$\mathcal{L}_\mathrm{rep}$$ (seen below) would target something other than the actual information difference between two tokens if no modifications were made. To resolve this issue and price information directly, Gaussian noise is added to the corrected state during training. Adding fixed-scale Gaussian noise means that information encoded below the noise scale gets washed out, so conveying more information requires larger moves in $$L_2$$. This is done after normalization so that the corrector can't scale $$\mathbf{\Delta}^\mathcal{C}_{t+1}$$ normal to the manifold to drown out noise; it is renormalized after noise is added. With fixed noise, the squared size of the correction residual behaves like a KL divergence, which bounds how much information a single step can bring in.
+One subtle issue with penalizing a continuous residual using an $$L_2$$ distance is that, in a noiseless continuous space, $$L_2$$ distance has no intrinsic correlation with the amount of information between two vectors. Because neural networks can amplify arbitrarily small perturbations, arbitrarily large amounts of information can be condensed into tiny $$L_2$$ distances between tokens. This means, if no modifications were made, that our token-based losses like $$\mathcal{L}_\mathrm{dyn}$$ and $$\mathcal{L}_\mathrm{rep}$$ (seen below) would target something other than the actual information difference between two tokens. To resolve this issue and price information directly, Gaussian noise is added to the corrected state during training. Adding fixed-scale Gaussian noise means that information encoded below the noise scale gets washed out, so conveying more information requires larger moves in $$L_2$$. This is done after normalization so that the corrector can't scale $$\mathbf{\Delta}^\mathcal{C}_{t+1}$$ normal to the manifold to drown out noise; it is renormalized after noise is added. With fixed noise, the squared size of the correction residual behaves like a KL divergence, which bounds how much information a single step can bring in.
 
 #### Training the Filter
 
@@ -180,57 +180,72 @@ While KWM's predict-correct filter is consistent, two different JEPA grounding s
 
 #### Frozen-Target Grounding: Multimodal Observation Decoding
 
-The first approach (`kwm_patch` in the code) grounds $$\mathbf{K}$$ by decoding fixed targets for every modality in $$\mathbf{O}_t$$—making it a frozen-target JEPA in the same family as DINO-WM. Mirroring how the perception readout $$\mathcal{R}$$ reads all modalities of $$\mathbf{O}_t$$, a multimodal observation decoder $$\mathcal{D}$$ predicts all modalities of $$\mathbf{O}_t$$ from $$\mathbf{K}_t$$ via modality-specific heads: on Push-T, a visual patch head $$\mathcal{D}_{\mathrm{vis}}$$ predicts the frozen DINOv2 patch features, and a proprioception head $$\mathcal{D}_{\mathrm{prop}}$$ predicts the robot's measured state $$\mathbf{o}_t^{\mathrm{prop}}$$ (position and velocity). Because the model predicts latent patch embeddings rather than pixels, it is not generative; instead, it relies on the fact that the DINOv2 encoder is frozen and proprioception comes directly from sensors, so the targets cannot move and a collapsed $$\mathbf{K}$$ simply fails to predict them.
+The first approach (`kwm_patch` in the code) grounds $$\mathbf{K}$$ by decoding fixed targets for every modality in $$\mathbf{O}_t$$—making it a frozen-target JEPA in the same family as DINO-WM. Mirroring how the perception readout $$\mathcal{R}$$ reads all modalities of $$\mathbf{O}_t$$, a multimodal observation decoder $$\mathcal{D}$$ predicts all modalities of $$\mathbf{O}_t$$ from $$\mathbf{K}_t$$ as $$\hat{\mathbf{O}}_{t} = \mathcal{D}\left(\mathbf{K}_t\right)$$ or $$\hat{\mathbf{O}}_{t} = \mathcal{D}\left(\hat{\mathbf{K}}_t\right)$$. This is done via modality-specific heads: on Push-T, a visual patch head $$\mathcal{D}_{\mathrm{vis}}$$ predicts the frozen DINOv2 patch features as $$\hat{\mathbf{O}}_t^\mathrm{vis}$$, and a proprioception head $$\mathcal{D}_{\mathrm{prop}}$$ predicts the robot's measured state as $$\hat{\mathbf{O}}_t^{\mathrm{prop}}$$ (position and velocity). The main collapse prevention here relies on the fact that the DINOv2 encoder is frozen and proprioception comes directly from sensors, so the targets cannot move and a collapsed $$\mathbf{K}$$ simply fails to predict them. Below you can see a diagram of how the closed loop grounding loss $$\mathcal{L}_\mathrm{rec}$$ is calculated, though a similar loss is calculated for open loop roll outs.
 
-For the visual modality, $$\mathcal{D}_{\mathrm{vis}}$$ builds one query per patch from that patch's fixed 2D position embedding, and these queries cross-attend into the knowledge tokens through a small transformer before a linear head maps them to DINOv2's feature width. There is no self-attention between patch queries, so each patch is decoded independently. This means the cost is linear in the number of patches, and decoding a random subset of patches gives exactly the same result for those patches as decoding them all. During training, only a random subset of patches (64 of the 14×14 = 196 patches by default) is decoded per state:
-
-$$
-\mathcal{L}_{\mathrm{rec,vis}} = \frac{1}{M} \sum_{j \in \mathcal{M}} \left\lVert \mathcal{D}_{\mathrm{vis}}\left(\mathbf{K}_t, j\right) - \mathrm{LN}\left(\mathbf{o}_t^{\mathrm{vis},\, j}\right) \right\rVert^2,
-$$
-
-where $$\mathcal{M}$$ is the random set of $$M$$ patch indices, $$\mathbf{o}_t^{\mathrm{vis},\, j}$$ is the frozen visual feature of patch $$j$$ from the visual component of $$\mathbf{O}_t$$, and $$\mathrm{LN}$$ is a parameter-free layer norm on the target so the loss starts on a sensible scale. For proprioception, $$\mathcal{D}_{\mathrm{prop}}$$ uses a learned content query that cross-attends into $$\mathbf{K}_t$$, with a matching loss $$\mathcal{L}_{\mathrm{rec,prop}} = \lVert \mathcal{D}_{\mathrm{prop}}(\mathbf{K}_t) - \mathbf{o}_t^{\mathrm{prop}} \rVert^2$$. Both terms are applied to the closed-loop states and to the open-loop imagined states against the corresponding real future observation components, which grounds the predictor's rollouts as well.
-
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> the multimodal observation decoder \(\mathcal{D}\). Visual patch position queries (\(\mathcal{D}_{\mathrm{vis}}\)) and the proprioception content query (\(\mathcal{D}_{\mathrm{prop}}\)) cross-attending into \(\mathbf{K}\) to predict the frozen DINOv2 visual targets (with the random training subset highlighted) and \(\mathbf{o}_t^{\mathrm{prop}}\).
+<div class="row justify-content-sm-center">
+    <div class="col-sm-12 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/filter_loop_decode.png" url="https://andrewmasker.com/technical-media/kwm/website/filter_loop_decode.png" avoid_scaling=true zoomable=true title="KWM decode model" alt="Architecture diagram of the KWM filter loop with the decode model" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    The closed loop filter model with the decode module for representaion collapse prevention
 </div>
 
-For planning, the final imagined state is decoded by $$\mathcal{D}$$—every visual patch via $$\mathcal{D}_{\mathrm{vis}}$$, plus an optional proprioception term via $$\mathcal{D}_{\mathrm{prop}}$$—and compared against the corresponding components of the goal observation $$\mathbf{O}_g$$, which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
+For the visual modality, $$\mathcal{D}_{\mathrm{vis}}$$ builds one query per patch from that patch's fixed 2D position embedding, and these queries cross-attend into the knowledge tokens through a shallow transformer before a linear head maps them to DINOv2's feature width. There is no self-attention between patch queries, so each patch is decoded independently. During training, only a random subset of patches (64 of the 14×14 = 196 patches by default) is decoded per state:
 
-The trade-off is that because the visual targets are a fixed spatial grid of pretrained features, the knowledge state has to carry enough information to predict every patch—including ones that do not matter or cannot be predicted. On Push-T, with its clean fixed background, that is cheap. In a cluttered or changing scene, it means spending capacity on things the planner does not care about.
+$$
+\mathcal{L}_{\mathrm{rec,vis}} = \frac{1}{M} \sum_{j \in \mathcal{M}} \left\lVert \mathcal{D}_{\mathrm{vis}}\left(\mathbf{K}_t, j\right) - \mathrm{LN}\left(\mathbf{O}_t^{\mathrm{vis},\, j}\right) \right\rVert^2,
+$$
+
+where $$\mathcal{M}$$ is the random set of $$M$$ patch indices, $$\mathbf{O}_t^{\mathrm{vis},\, j}$$ is the frozen visual feature of patch $$j$$ from the visual component of $$\mathbf{O}_t$$, and $$\mathrm{LN}$$ is a parameter-free layer norm on the target so the loss starts on a sensible scale. For proprioception, $$\mathcal{D}_{\mathrm{prop}}$$ uses a learned content query that cross-attends into $$\mathbf{K}_t$$, with a matching loss $$\mathcal{L}_{\mathrm{rec,prop}} = \lVert \mathcal{D}_{\mathrm{prop}}(\mathbf{K}_t) - \mathbf{O}_t^{\mathrm{prop}} \rVert^2$$. Both terms are applied to the closed-loop states and to the open-loop imagined states against the corresponding real observation components, which grounds the corrector as well as the predictor's rollouts.
+
+For planning, the final imagined state is decoded by $$\mathcal{D}$$ and compared against the corresponding components of the goal observation $$\mathbf{O}_g$$, which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
 
 <div class="fig-todo">
-  <strong>Figure placeholder:</strong> what the knowledge state sees. Decoded patch features (e.g. a PCA of the decoded and target features to RGB) next to the real frames, for a closed-loop step and for a few open-loop rollout steps.
+  <strong>Figure placeholder:</strong> planning diagram
 </div>
+
+The trade-off is that because the visual targets are a fixed spatial grid of pretrained features, the knowledge state has to carry enough information to predict every patch, including ones that do not matter or cannot be predicted. On Push-T, with its clean fixed background, that is cheap. In a cluttered or changing scene, it means spending capacity on things the planner does not care about.
 
 #### Learned-Target Grounding: RDMReg Collapse Prevention
 
 The second approach (`kwm_lp`, currently in progress) drops the multimodal observation decoder $$\mathcal{D}$$ entirely (both $$\mathcal{D}_{\mathrm{vis}}$$ and $$\mathcal{D}_{\mathrm{prop}}$$) and replaces it with a jointly learned target representation. It follows the recent <a href="https://arxiv.org/abs/2608.22764">LpWM</a> and <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> line of work, where collapse is prevented by forcing the distribution of learned embeddings to match a fixed target distribution, rather than relying on frozen spatial features.
 
-A tempting shortcut would be to put that distribution matching directly on $$\mathbf{K}$$. That does not work in a filter. Because $$\mathbf{K}_{t+1}$$ has a path from $$\mathbf{K}_t$$ and $$\mathbf{a}_t$$ through the predictor, the predictor could produce a well-distributed but entirely made-up trajectory while the corrector ignores the observation and outputs zero correction. Every loss would be satisfied and nothing would be grounded. The fix is a separate, stateless target encoder $$\mathcal{E}$$ that sees only a single multimodal observation $$\mathbf{O}_{t+1}$$ (all available modalities—frozen DINOv2 visual patches and robot proprioception on Push-T),
+The target representation is some latent space representing the current observations. It is embedded by a stateless target encoder $$\mathcal{E}$$ that sees only a single multimodal observation $$\mathbf{O}_{t+1}$$ (all available modalities—frozen DINOv2 visual patches and robot proprioception on Push-T),
 
 $$
 \mathbf{e}_{t+1} = \mathcal{E}\left(\mathbf{O}_{t+1}\right),
 $$
 
-and a small head $$\mathcal{H}$$ that reads a prediction of that embedding out of the predicted knowledge state, $$\hat{\mathbf{e}}_{t+1} = \mathcal{H}(\hat{\mathbf{K}}_{t+1})$$. The grounding loss is then just the distance between the two, applied to both the one-step predictions and the open-loop rollouts. Since $$\mathcal{E}$$ is trained jointly with the world model, it is free to drop observation details that are unpredictable or irrelevant—the main advantage of learned-target JEPAs over frozen-target ones. And since it never sees $$\mathbf{K}$$ or the action, the shortcut above is closed.
+and a small head $$\mathcal{H}$$ that reads a prediction of that embedding out of the knowledge state as $$\hat{\mathbf{e}}_{t+1} = \mathcal{H}(\mathbf{K}_{t+1})$$ or $$\hat{\mathbf{e}}_{t+1} = \mathcal{H}(\hat{\mathbf{K}}_{t+1})$$. The grounding loss is then just the distance between the predicted embedding and the actual embedding with
 
-What stops $$\mathcal{E}$$ from collapsing is RDMReg (Rectified Distribution-Matching Regularization). The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution (the $$p = 1$$ case of the Rectified Generalized Gaussian family in LpWM): samples of a zero-mean Laplace distribution with every negative value clipped to zero. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something salient happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero.
+$$
+\mathcal{L}_\mathrm{emb} = \mathrm{dist}\left(\mathbf{e}_{t+1} , \hat{\mathbf{e}}_{t+1}\right), 
+$$
+
+applied to both the closed-loop and the open-loop rollouts. Since $$\mathcal{E}$$ is trained jointly with the world model, it is free to drop observation details that are unpredictable or irrelevant, which is the main advantage of learned-target JEPAs over frozen-target ones. Below you can see a diagram of the embedding loss on the closed-loop filter, though it should be noted that the loss is also applied to the open-loop rollouts.
+
+<div class="fig-todo">
+  <strong>Figure placeholder:</strong> embedding loss. 
+</div>
+
+What stops $$\mathcal{E}$$ from collapsing is RDMReg (Rectified Distribution-Matching Regularization). The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution, which is simply a Laplace distribution where any negative samples are replaced with zeros. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something salient happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero.
 
 <div class="fig-todo">
   <strong>Figure placeholder:</strong> the target distribution. A Laplace density next to its rectified version (a point mass of 0.5 at zero plus the positive tail), possibly with the Gaussian and rectified Gaussian alongside for comparison.
 </div>
 
-Matching distributions in high dimensions directly is hard, so RDMReg uses random one-dimensional projections. By the Cramér-Wold theorem, two distributions are the same if and only if all of their one-dimensional projections are the same. A fresh batch $$\mathbf{Y}$$ of samples is drawn from the target distribution each step, both it and the batch of embeddings $$\mathbf{E} = [\mathbf{e}_1, \dots, \mathbf{e}_B]^\top$$ are projected onto $$S$$ random unit directions $$\mathbf{c}_s$$, and each projected column is sorted. In one dimension, sorting gives the optimal matching, so the mean squared difference between the sorted values is the exact 1D squared 2-Wasserstein distance; averaging across random directions yields a Monte Carlo estimate of the sliced squared 2-Wasserstein loss:
+Matching distributions in high dimensions directly is hard, so RDMReg uses random one-dimensional projections. By the Cramér-Wold theorem, two distributions are the same if and only if all of their one-dimensional projections are the same. A fresh batch $$\mathbf{Y}$$ of samples is drawn from the target distribution each step, both it and the batch of embeddings $$\mathbf{E} = [\mathbf{e}_1, \dots, \mathbf{e}_B]^\top$$ are projected onto $$S$$ random unit directions $$\mathbf{u}_s$$, and each projected embedding is sorted. In one dimension, sorting gives the optimal matching, so the mean squared difference between the sorted values is the exact 1D squared 2-Wasserstein distance; averaging across random directions yields a Monte Carlo estimate of the sliced squared 2-Wasserstein loss:
 
 $$
-\mathcal{L}_{\mathrm{RDMReg}} = \frac{1}{BS} \sum_{s=1}^{S} \sum_{i=1}^{B} \left( \mathrm{sort}\left(\mathbf{E}\mathbf{c}_s\right)_i - \mathrm{sort}\left(\mathbf{Y}\mathbf{c}_s\right)_i \right)^2.
+\mathcal{L}_{\mathrm{RDMReg}} = \frac{1}{BS} \sum_{s=1}^{S} \sum_{i=1}^{B} \left( \mathrm{sort}\left(\mathbf{E}\mathbf{u}_s\right)_i - \mathrm{sort}\left(\mathbf{Y}\mathbf{u}_s\right)_i \right)^2.
 $$
-
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> the \(L_p\) grounding path. \(\mathbf{O}_{t+1}\) into the stateless encoder \(\mathcal{E}\) giving \(\mathbf{e}_{t+1}\) (with RDMReg on the batch), and \(\hat{\mathbf{K}}_{t+1}\) into the head \(\mathcal{H}\) giving \(\hat{\mathbf{e}}_{t+1}\), with the grounding loss between them. Could also be added as a second panel to the filter loop figure.
-</div>
 
 Planning becomes cheaper too: the full goal observation $$\mathbf{O}_g$$ (all modalities—image and proprioception on Push-T) is encoded once into $$\mathbf{e}_g = \mathcal{E}(\mathbf{O}_g)$$, and each imagined final state is scored with $$\lVert \mathcal{H}(\hat{\mathbf{K}}_{t+H}) - \mathbf{e}_g \rVert$$, with no decoder $$\mathcal{D}$$ in the planning loop.
+
+<div class="fig-todo">
+  <strong>Figure placeholder:</strong> planning with RDMReg
+</div>
 
 To keep the comparison against frozen-target grounding clean, the first `kwm_lp` experiments keep the filter and observation inputs identical, feeding the exact same multimodal $$\mathbf{O}_{t+1}$$ (frozen DINOv2 visual patches and robot proprioception) into $$\mathcal{E}$$. Bigger changes, like learning the visual encoder end-to-end from pixels or making $$\mathbf{K}$$ itself sparse, will come as separate experiments.
 
