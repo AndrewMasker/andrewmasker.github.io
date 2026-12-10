@@ -72,7 +72,7 @@ $$
 \hat{\mathbf{K}}_{t+1} = \mathcal{P}\left(\mathbf{K}_t , \mathbf{a}_t\right).
 $$
 
-The corrector corrects the predicted knowledge state with the observation $$\mathbf{O}_{t+1}$$—representing all sensor observations available at step $$t+1$$ across any modality (vision, proprioception, tactile, etc.; frozen DINOv2 visual patches and robot proprioception on Push-T)—as
+The corrector corrects the predicted knowledge state with the observation $$\mathbf{O}_{t+1}$$, which represents all sensor observations available at step $$t+1$$ across any modality (vision, proprioception, tactile, etc.; frozen DINOv2 visual patches and robot proprioception on Push-T). Mathematically, the correct step is
 
 $$
 \mathbf{K}_{t+1} = \mathcal{C}\left(\hat{\mathbf{K}}_{t+1} , \mathbf{O}_{t+1}\right).
@@ -125,6 +125,15 @@ $$
 $$
 
 Because the output projection starts at exactly zero and the normalization is idempotent, the predictor starts out as the identity: "nothing changes" is the default, and the model learns what actions actually do from there.
+
+<div class="row justify-content-sm-center">
+    <div class="col-sm-12 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/predict_step.png" url="https://andrewmasker.com/technical-media/kwm/website/predict_step.png" avoid_scaling=true zoomable=true title="KWM prediction model" alt="Architecture diagram of the KWM prediction model P" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    The prediction model. The action vector is projected to a handful of action tokens, which are summed with learned embeddings. The action tokens from \(\mathbf{a}_t\) and knowledge tokens \(\mathbf{K}_t\) are processed by a self-attention transformer. The first \(n_K\) of the resultant tokens are passed through a zero-initialized linear layer to form the residual update \(\Delta^\mathcal{P}_{t+1}\). That is then summed with the knowledge tokens \(\mathbf{K}_t\) and projected back onto the manifold to result in the predicted knowledge state for time \(t+1\) of \(\hat{\mathbf{K}}_{t+1}\). Click to zoom.
+</div>
 
 #### Correction Model
 
@@ -199,17 +208,22 @@ $$
 
 where $$\mathcal{M}$$ is the random set of $$M$$ patch indices, $$\mathbf{O}_t^{\mathrm{vis},\, j}$$ is the frozen visual feature of patch $$j$$ from the visual component of $$\mathbf{O}_t$$, and $$\mathrm{LN}$$ is a parameter-free layer norm on the target so the loss starts on a sensible scale. For proprioception, $$\mathcal{D}_{\mathrm{prop}}$$ uses a learned content query that cross-attends into $$\mathbf{K}_t$$, with a matching loss $$\mathcal{L}_{\mathrm{rec,prop}} = \lVert \mathcal{D}_{\mathrm{prop}}(\mathbf{K}_t) - \mathbf{O}_t^{\mathrm{prop}} \rVert^2$$. Together, these form the weighted grounding loss $$\mathcal{L}_{\mathrm{rec}}$$, which is evaluated on both the closed-loop corrected states $$\mathbf{K}_t$$ and the open-loop predicted states $$\hat{\mathbf{K}}_{t+k}$$ against the corresponding real observation components—grounding the corrector as well as the predictor's rollouts.
 
-For planning, the final imagined state $$\hat{\mathbf{K}}_{t+H}$$ is decoded by $$\mathcal{D}$$ and compared against the corresponding components of the goal observation $$\mathbf{O}_g$$, which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
+For planning, the final imagined state $$\hat{\mathbf{K}}_{t+H}$$ is decoded by $$\mathcal{D}$$ and compared against the corresponding components of the goal observation $$\mathbf{O}_\mathrm{g}$$, which is the same kind of cost DINO-WM uses. This makes for an apples-to-apples comparison on Push-T.
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> planning diagram
+<div class="row justify-content-sm-center">
+    <div class="col-sm-12 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/planning_rollout_decode.png" url="https://andrewmasker.com/technical-media/kwm/website/planning_rollout_decode.png" avoid_scaling=true zoomable=true title="KWM planning rollout decode" alt="Architecture diagram of the KWM planning loop with the decode model" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    Planning diagram using the decode model.
 </div>
 
 The trade-off is that because the visual targets are a fixed spatial grid of pretrained features, the knowledge state has to carry enough information to predict every patch, including ones that do not matter or cannot be predicted. On Push-T, with its clean fixed background, that is cheap. In a cluttered or changing scene, it means spending capacity on things the planner does not care about.
 
 #### Learned-Target Grounding: RDMReg Collapse Prevention
 
-The second approach (`kwm_lp`, currently in progress) drops the multimodal observation decoder $$\mathcal{D}$$ entirely (both $$\mathcal{D}_{\mathrm{vis}}$$ and $$\mathcal{D}_{\mathrm{prop}}$$) and replaces it with a jointly learned target representation. It follows the recent <a href="https://arxiv.org/abs/2608.22764">LpWM</a> and <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> line of work, where collapse is prevented by forcing the distribution of learned embeddings to match a fixed target distribution, rather than relying on frozen spatial features.
+The second approach (`kwm_lp`, currently in progress) drops the multimodal observation decoder $$\mathcal{D}$$ entirely (both $$\mathcal{D}_{\mathrm{vis}}$$ and $$\mathcal{D}_{\mathrm{prop}}$$) and replaces it with a jointly learned target representation. It follows the recent <a href="https://arxiv.org/abs/2608.22764">LpWM</a> and <a href="https://arxiv.org/abs/2603.19312">LeWorldModel</a> line of work, where collapse is prevented by forcing the distribution of learned embeddings to match a fixed target distribution, rather than relying on frozen features.
 
 A tempting shortcut would be to apply distribution matching directly to $$\mathbf{K}$$, but that fails in a filter: because $$\mathbf{K}_{t+1}$$ has a path from $$\mathbf{K}_t$$ and $$\mathbf{a}_t$$ through the predictor, $$\mathcal{P}$$ could generate a well-distributed but completely fabricated trajectory while $$\mathcal{C}$$ ignores observations and outputs zero correction. Instead, the target representation is a learned latent embedding produced by a stateless target encoder $$\mathcal{E}$$ that sees only a single multimodal observation $$\mathbf{O}_{t+1}$$ (all available modalities—frozen DINOv2 visual patches and robot proprioception on Push-T),
 
@@ -225,13 +239,26 @@ $$
 
 applied to both the one-step closed-loop predictions $$\hat{\mathbf{K}}_{t+1}$$ and the multi-step open-loop predictions $$\hat{\mathbf{K}}_{t+k}$$ (against $$\mathbf{e}_{t+k}$$).
 
-Notice that unlike $$\mathcal{L}_{\mathrm{rec}}$$ in `kwm_patch`, $$\mathcal{L}_{\mathrm{emb}}$$ is **not** applied directly to the corrected state $$\mathbf{K}_{t+1}$$ in the closed-loop rollout. Because $$\mathbf{K}_{t+1} = \mathcal{C}(\hat{\mathbf{K}}_{t+1}, \mathbf{O}_{t+1})$$ has already seen $$\mathbf{O}_{t+1}$$, comparing $$\mathcal{H}(\mathbf{K}_{t+1})$$ against $$\mathcal{E}(\mathbf{O}_{t+1})$$ turns $$\mathbf{O}_{t+1} \to \mathcal{C} \to \mathbf{K}_{t+1} \to \mathcal{H}$$ into a same-frame autoencoder: $$\mathcal{C}$$ and $$\mathcal{E}$$ could collude to encode easy, unpredictable high-entropy clutter from $$\mathbf{O}_{t+1}$$ to satisfy distribution matching cheaply, working directly against the JEPA goal of discarding unpredictable detail. Evaluating $$\mathcal{L}_{\mathrm{emb}}$$ only on predicted states $$\hat{\mathbf{K}}_{t+1}$$ (and open-loop $$\hat{\mathbf{K}}_{t+k}$$) closes that loophole using the time step itself—$$\hat{\mathbf{K}}_{t+1}$$ has never seen $$\mathbf{O}_{t+1}$$, and stateless $$\mathcal{E}(\mathbf{O}_{t+1})$$ has never seen $$\mathbf{O}_{\le t}$$, so they can only agree on information from the past that actually predicts the future. Crucially, $$\mathcal{C}$$ is still trained at every step $$t$$ without any extra stop-gradients, because $$\mathbf{K}_t = \mathcal{C}(\hat{\mathbf{K}}_t, \mathbf{O}_t)$$ feeds directly into $$\hat{\mathbf{K}}_{t+1} = \mathcal{P}(\mathbf{K}_t, \mathbf{a}_t)$$ and all open-loop rollouts starting from $$\mathbf{K}_t$$ (and if a direct 0-step readout term on $$\mathbf{K}_t$$ is ever added as an ablation, it would use $$\mathrm{sg}(\mathbf{e}_t)$$ so $$\mathcal{E}$$ remains shaped strictly by predictability). Since $$\mathcal{E}$$ is trained jointly with the world model through these predictive losses, it is free to drop observation details that are unpredictable or irrelevant, which is the main advantage of learned-target JEPAs over frozen-target ones. Below you can see a diagram of the embedding loss on the closed-loop filter, though it should be noted that the loss is also applied to the open-loop rollouts.
+Notice that unlike $$\mathcal{L}_{\mathrm{rec}}$$ in `kwm_patch`, $$\mathcal{L}_{\mathrm{emb}}$$ is **not** applied directly to the corrected state $$\mathbf{K}_{t+1}$$ in the closed-loop rollout. Because $$\mathbf{K}_{t+1} = \mathcal{C}(\hat{\mathbf{K}}_{t+1}, \mathbf{O}_{t+1})$$ has already seen $$\mathbf{O}_{t+1}$$, comparing $$\mathcal{H}(\mathbf{K}_{t+1})$$ against $$\mathcal{E}(\mathbf{O}_{t+1})$$ turns $$\mathbf{O}_{t+1} \to \mathcal{C} \to \mathbf{K}_{t+1} \to \mathcal{H}$$ into a same-frame autoencoder: 
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> embedding loss. 
+$$
+\mathbf{O}_{t+1} \to \mathcal{C} \to \mathbf{K}_{t+1} \to \mathcal{H} \to \boxed{\hat{\mathbf{e}}_{t+1} \quad \mathrm{loss} \quad \mathbf{e}_{t+1}} \gets \mathcal{E} \gets \mathbf{O}_{t+1}.
+$$
+
+With that $$\mathcal{C}$$ and $$\mathcal{E}$$ could collude to encode easy, unpredictable high-entropy clutter from $$\mathbf{O}_{t+1}$$ to satisfy distribution matching cheaply, working directly against the JEPA goal of discarding unpredictable detail. 
+
+Evaluating $$\mathcal{L}_{\mathrm{emb}}$$ only on predicted states $$\hat{\mathbf{K}}_{t+1}$$ (and open-loop $$\hat{\mathbf{K}}_{t+k}$$) closes that loophole using the time step itself—$$\hat{\mathbf{K}}_{t+1}$$ has never seen $$\mathbf{O}_{t+1}$$, and stateless $$\mathcal{E}(\mathbf{O}_{t+1})$$ has never seen $$\mathbf{O}_{\le t}$$, so they can only agree on information from the past that actually predicts the future, forcing the embedding to discard unpredictable clutter. Crucially, $$\mathcal{C}$$ is still trained at every step $$t$$ without any extra stop-gradients, because $$\mathbf{K}_t = \mathcal{C}(\hat{\mathbf{K}}_t, \mathbf{O}_t)$$ feeds directly into $$\hat{\mathbf{K}}_{t+1} = \mathcal{P}(\mathbf{K}_t, \mathbf{a}_t)$$ and all open-loop rollouts start from $$\mathbf{K}_t$$. A direct 0-step readout term on $$\mathbf{K}_t$$ could be added as an ablation with the use of $$\mathrm{sg}(\mathbf{e}_t)$$ so $$\mathcal{E}$$ remains shaped strictly by predictability. Since $$\mathcal{E}$$ is trained jointly with the world model through these predictive losses, it is free to drop observation details that are unpredictable or irrelevant, which is the main advantage of learned-target JEPAs over frozen-target ones. Below you can see a diagram of the embedding loss on the closed-loop filter, though it should be noted that the loss is also applied to the open-loop rollouts.
+
+<div class="row justify-content-sm-center">
+    <div class="col-sm-12 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/filter_loop_encode.png" url="https://andrewmasker.com/technical-media/kwm/website/filter_loop_encode.png" avoid_scaling=true zoomable=true title="KWM encode loss model" alt="Architecture diagram of the KWM filter loop with the encode model" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    The closed-loop filter model with the encode module for representation collapse prevention. Shows how gradients get to \(\mathcal{C}\) despite not being taken on \(\mathbf{K}\) directly.
 </div>
 
-What stops $$\mathcal{E}$$ from collapsing is RDMReg (Rectified Distribution-Matching Regularization). The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution, which is simply a zero-mean Laplace distribution where any negative samples are replaced with zeros. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something salient happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero.
+All of that is not enough to stop $$\mathcal{E}$$ from collapsing. To prevent collapse, RDMReg (Rectified Distribution-Matching Regularization) is used. The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution, which is simply a zero-mean Laplace distribution where any negative samples are replaced with zeros. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something important happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero.
 
 <div class="fig-todo">
   <strong>Figure placeholder:</strong> the target distribution. A Laplace density next to its rectified version (a point mass of 0.5 at zero plus the positive tail), possibly with the Gaussian and rectified Gaussian alongside for comparison.
@@ -243,10 +270,15 @@ $$
 \mathcal{L}_{\mathrm{RDMReg}} = \frac{1}{BS} \sum_{s=1}^{S} \sum_{i=1}^{B} \left( \mathrm{sort}\left(\mathbf{E}\mathbf{u}_s\right)_i - \mathrm{sort}\left(\mathbf{Y}\mathbf{u}_s\right)_i \right)^2.
 $$
 
-Planning becomes cheaper too: the full goal observation $$\mathbf{O}_g$$ (all modalities—frozen DINOv2 visual patches and robot proprioception on Push-T) is encoded once into $$\mathbf{e}_g = \mathcal{E}(\mathbf{O}_g)$$, and each imagined final state is scored with $$\lVert \mathcal{H}(\hat{\mathbf{K}}_{t+H}) - \mathbf{e}_g \rVert$$, with no decoder $$\mathcal{D}$$ in the planning loop.
+Planning becomes cheaper too: the full goal observation $$\mathbf{O}_\mathrm{g}$$ (all modalities—frozen DINOv2 visual patches and robot proprioception on Push-T) is encoded once into $$\mathbf{e}_\mathrm{g} = \mathcal{E}(\mathbf{O}_\mathrm{g})$$, and each imagined final state is scored with $$\lVert \mathcal{H}(\hat{\mathbf{K}}_{t+H}) - \mathbf{e}_\mathrm{g} \rVert$$, with no decoder $$\mathcal{D}$$ in the planning loop.
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> planning with RDMReg
+<div class="row justify-content-sm-center">
+    <div class="col-sm-10 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/planning_rollout_encode.png" url="https://andrewmasker.com/technical-media/kwm/website/planning_rollout_encode.png" avoid_scaling=true zoomable=true title="KWM planning with the encoder for collapse prevention" alt="Planning diagram of KWM with the encode model" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    Planning diagram using the encode model.
 </div>
 
 To keep the comparison against frozen-target grounding clean, the first `kwm_lp` experiments keep the filter and observation inputs identical, feeding the exact same multimodal $$\mathbf{O}_{t+1}$$ (frozen DINOv2 visual patches and robot proprioception) into $$\mathcal{E}$$. Bigger changes, like learning the visual encoder end-to-end from pixels or making $$\mathbf{K}$$ itself sparse, will come as separate experiments.
@@ -277,8 +309,13 @@ The first benchmark is fully observed Push-T, compared against DINO-WM. Both mod
 
 At a given time step we have three main variables: the observation $$\mathbf{O}_t$$ (the collection of all sensor observations across every available modality—vision, proprioception, etc.), the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$. The observation $$\mathbf{O}_t$$ precedes the knowledge $$\mathbf{K}_t$$, and the action $$\mathbf{a}_t$$ is taken after forming $$\mathbf{K}_t$$. As such, $$\mathbf{O}_{t+1}$$ is the observation following action $$\mathbf{a}_t$$, and $$\mathbf{K}_{t+1}$$ is the knowledge updated with $$\mathbf{O}_{t+1}$$. This matches the usual reinforcement learning convention and the Push-T data, where the action stored with a frame is the one taken after seeing it (robotics filtering texts often index the action by the step it leads into instead; the events are the same, only the action labels shift by one).
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> time notation. A timeline \(\mathbf{O}_0 \; \mathbf{K}_0 \; \mathbf{a}_0 \mid \mathbf{O}_1 \; \mathbf{K}_1 \; \mathbf{a}_1 \mid \dots\) with one filter step (\(\mathcal{P}\) then \(\mathcal{C}\)) bracketed as it crosses the boundary between steps.
+<div class="row justify-content-sm-center">
+    <div class="col-sm-12 mt-3 mt-md-0">
+        {% include figure.liquid path="https://andrewmasker.com/technical-media/kwm/website/time_notation.png" url="https://andrewmasker.com/technical-media/kwm/website/time_notation.png" avoid_scaling=true zoomable=true title="KWM planning with the encoder for collapse prevention" alt="Planning diagram of KWM with the encode model" class="img-fluid rounded z-depth-1" %}
+    </div>
+</div>
+<div class="caption">
+    Time notation diagram.
 </div>
 
 ### Implementation
