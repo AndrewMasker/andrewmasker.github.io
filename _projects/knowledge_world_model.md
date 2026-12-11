@@ -424,16 +424,52 @@ Somewhat surprisingly, in all failure cases shown, MPC replanning did not rescue
 
 #### Token Redundancy and Effective Latent Size
 
-Diagnostic analysis of the trained `kwm_patch` model turns up a surprising finding: at any given timestep across held-out validation trajectories, the mean off-diagonal pairwise cosine similarity among the 32 knowledge tokens in $$\mathbf{K}_t$$ is approximately **0.999**. In other words, the tokens do not specialize into distinct object or spatial slots—they stay nearly collinear throughout every episode.
+Diagnostic analysis of the trained `kwm_patch` model turns up a surprising finding: at any given timestep across held-out validation trajectories, the mean off-diagonal pairwise cosine similarity among the 32 knowledge tokens in $$\mathbf{K}_t$$ is approximately $$0.9999$$. In other words, the tokens do not specialize into distinct object or spatial slots—they stay nearly collinear throughout every episode.
 
-Under unit-RMS normalization (RMSNorm, $$d_K = 256$$), a pairwise cosine similarity of 0.999 corresponds to a per-coordinate RMS difference of $$\sqrt{2(1 - 0.999)} \approx 0.045$$ between tokens, right on the order of the Gaussian noise scale injected by the corrector during training ($$\sigma_C = 0.05$$). Because signal buried at or below the noise floor cannot reliably carry distinct information, `kwm_patch` is effectively compressing the entire Push-T state—and matching DINO-WM's 588-token planning accuracy—into the equivalent of a **single 256-dimensional vector** rather than 32 distinct tokens.
+Under unit-RMS normalization (RMSNorm, $$d_K = 256$$), all knowledge tokens in $$\mathbf{K}_t$$ lie on the surface of a sphere of radius $$16$$. The cosine similarity between two vectors is just
 
-There are two competing (and not mutually exclusive) explanations:
+$$
+\cos \theta = \frac{<\mathbf{k}_i , \mathbf{k}_j>}{||\mathbf{k}_i||_2 \ ||\mathbf{k}_j||_2}.
+$$
+
+That yields, in the case of the vectors lying on a sphere of radius 16, 
+
+$$
+<\mathbf{k}_i , \mathbf{k}_j> = 256 \cos \theta.
+$$
+
+Using the law of cosines we get the $$L_2$$ distance of
+
+$$
+|| \mathbf{k}_i - \mathbf{k}_j ||_2 = \sqrt{||\mathbf{k}_i||_2^2 + ||\mathbf{k}_j||_2^2 - 2<\mathbf{k}_i , \mathbf{k}_j>}
+$$
+
+which is just
+
+$$
+|| \mathbf{k}_i - \mathbf{k}_j ||_2 = \sqrt{512\left(1 - 1 \cos \theta\right)}
+$$
+
+in our case.
+
+By plugging in the cosine similarity value of $$0.9999$$ we get an expected $$L_2$$ distance on the order of $$0.226$$ between any two of the tokens in $$\mathbf{K}_t$$. 
+
+With our per dimension training noise standard deviation of $$\sigma=0.05$$, we can calculate the $$L_2$$ noise scale with
+
+$$
+n = \sqrt{d_K \sigma^2}
+$$
+
+to be $$0.8$$.
+
+We know that signal buried at or below the noise floor cannot reliably carry distinct information. Given that the expected distance between any two tokens in $$\mathbf{K_t}$$ of $$0.226$$ is less than the noise scale of $$0.8$$, it is clear that `kwm_patch` is effectively compressing the entire Push-T state into the equivalent of a **single 256-dimensional vector** rather than 32 distinct tokens, while still matching DINO-WM's 588-token planning accuracy. 
+
+There are two competing (and potentially mutual) explanations:
 
 1. **Task simplicity and extreme latent compactness.** Fully observed Push-T has only ~7 true state degrees of freedom (pusher position/velocity and T-block pose), which easily fit inside one 256-dimensional vector. If the task simply does not saturate a single token, KWM may be able to run with an even smaller latent (e.g., $$n_K \in \{1, 2, 4\}$$) on low-dimensional tasks, pushing planning speed well past the current ~28× speedup.
 2. **Permutation-equivariant attraction without intra-state diversity pressure.** Because $$\mathbf{K}_0$$ starts from i.i.d. random noise and both $$\mathcal{P}$$ and $$\mathcal{C}$$ are permutation-equivariant with no per-token repulsion or slot competition ($$\mathcal{L}_{\mathrm{var}}$$ enforces variance across the batch rather than across tokens within a single state), repeated attention updates can pull all tokens toward a shared attractor.
 
-Distinguishing between the two—by sweeping $$n_K$$ down toward 1 on Push-T and testing whether specialization appears naturally on harder multi-object scenes—is an immediate next step.
+Distinguishing between the two by sweeping $$n_K$$ down toward 1 on Push-T and testing whether specialization appears naturally on harder multi-object scenes is an immediate next step. If the issue seems to be that the current architecture or training method somehow precludes token specialization, some immediate steps could be to include variance losses on the tokens within a single $$\mathbf{K}_t$$ or to start with a learned $$\mathbf{K}_t$$, though the latter would likely cause issues with adding tokens if the current set saturates.
 
 ### Future Work
 
@@ -441,7 +477,7 @@ Several extensions build directly on the shared predict-correct filter and the P
 
 #### Learned-Target Grounding (`kwm_lp`) and Harder Benchmarks
 
-The immediate next experiment is implementing and benchmarking `kwm_lp` ([described above](#learned-target-grounding-rdmreg-collapse-prevention)) directly against `kwm_patch` with the shared filter held fixed. Replacing the multimodal observation decoder $$\mathcal{D}$$ with the stateless target encoder $$\mathcal{E}$$ and lightweight head $$\mathcal{H}$$ should cut planning latency further and—more importantly—let the representation discard unpredictable background detail in cluttered or distractor-heavy scenes. In parallel, moving from fully observed Push-T to **partially observed / occluded** tasks (such as occluded Push-T) will directly test the persistent memory advantage of $$\mathbf{K}_t$$ over short observation-window models like DINO-WM.
+The immediate next experiment is implementing and benchmarking `kwm_lp` ([described above](#learned-target-grounding-rdmreg-collapse-prevention)) directly against `kwm_patch` with the shared filter held fixed. Replacing the multimodal observation decoder $$\mathcal{D}$$ with the stateless target encoder $$\mathcal{E}$$ and lightweight head $$\mathcal{H}$$ should cut planning latency further and let the representation discard unpredictable background detail in cluttered or distraction-heavy scenes. In parallel, moving from fully observed Push-T to **partially observed / occluded** tasks (such as occluded Push-T) will directly test the persistent memory advantage of $$\mathbf{K}_t$$ over short observation-window models like DINO-WM.
 
 #### Stochastic Transitions and Multi-World Planning
 
@@ -449,14 +485,14 @@ Right now, $$\mathbf{K}_t$$ is a single deterministic state. When dynamics are g
 
 #### A Dedicated World-Behavior State for Online System Identification
 
-Currently, slow or episode-constant properties that govern *how the world behaves*—such as surface friction, object mass, joint damping, actuator gains, or camera calibration—have no dedicated home. Either they are baked into the network weights (failing whenever physics vary across episodes) or they must live inside $$\mathbf{K}_t$$, where nothing structurally stops the predictor $$\mathcal{P}$$ from drifting or overwriting them mid-rollout. A promising extension is to split the belief into the dynamic scene state $$\mathbf{K}_t$$ ("where things are right now") and a separate **world-behavior state** $$\mathbf{W}_t$$ ("how this environment behaves") that is **read-only to the predictor $$\mathcal{P}$$** and **updated only by the corrector $$\mathcal{C}$$** (or a dedicated slow inference module reading prediction residuals over real transitions). Structurally preventing $$\mathcal{P}$$ from mutating $$\mathbf{W}_t$$ guarantees that inferred physical parameters stay constant throughout imagined planning rollouts, while letting the corrector infer hidden dynamics online whenever observations diverge from predictions—analogous to dual state-and-parameter estimation in adaptive filtering.
+Currently, slow or episode-constant properties that govern *how the world behaves*, such as surface friction, object mass, joint damping, actuator gains, or camera calibration, have no dedicated home. Either they are baked into the network weights and fail whenever physics varies across episodes, or they must live inside $$\mathbf{K}_t$$, where nothing structurally stops the predictor $$\mathcal{P}$$ from drifting or overwriting them mid-rollout. A promising extension is to split the belief into the dynamic scene state $$\mathbf{K}_t$$ ("where things are right now") and a separate **world-behavior state** $$\mathbf{W}_t$$ ("how this environment behaves") that is read-only to the predictor $$\mathcal{P}$$ and updated only by the corrector $$\mathcal{C}$$ (or a dedicated slow inference module reading prediction residuals over real transitions). Structurally preventing $$\mathcal{P}$$ from mutating $$\mathbf{W}_t$$ guarantees that inferred physical parameters stay constant throughout imagined planning rollouts, while letting the corrector infer hidden dynamics online whenever observations diverge from predictions, which is analogous to dual state-and-parameter estimation in adaptive filtering. All of this could also be extended to a stochastic variant, allowing planning over many potential world states.
 
 #### Latent Compactness, Token Specialization, and Planning
 
 Finally, two targeted follow-ups come straight out of the Push-T results:
 
-- **Compactness vs. specialization:** Sweeping $$n_K$$ down toward 1–4 tokens on Push-T will test how compact the belief can get before planning accuracy degrades, while moving to multi-object scenes will clarify whether token specialization emerges automatically once a single vector saturates or requires explicit symmetry breaking (such as learned initial token embeddings, competitive slot-style attention, or an intra-state token diversity penalty).
-- **MPC recovery and goal costs:** Investigating why MPC did not rescue the failure cases in Fig. 10—by comparing per-chunk replanning against 5-chunk execution blocks, and by replacing myopic terminal feature-space MSE with a learned distance-to-goal or value head that can guide the planner through temporary detours around obstacles.
+- **Compactness vs. specialization:** Sweeping $$n_K$$ down toward 1–4 tokens on Push-T will test how compact the belief can get before planning accuracy degrades, while moving to multi-object scenes will clarify whether token specialization emerges automatically once a single vector saturates or whether explicit symmetry breaking is required (such as learned initial token embeddings, competitive slot-style attention, or an intra-state token diversity penalty).
+- **MPC recovery and goal costs:** Investigating why MPC did not rescue the failure cases in Fig. 10 will be done by comparing per-chunk replanning against 5-chunk execution blocks, and by replacing myopic terminal feature-space MSE with a learned distance-to-goal/value head that can guide the planner through temporary detours around obstacles.
 
 ### Time Notation
 
