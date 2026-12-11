@@ -308,7 +308,7 @@ To keep the comparison against frozen-target grounding clean, the first `kwm_lp`
 
 The first benchmark is fully observed Push-T, compared against the released DINO-WM checkpoint. Both models use the same frozen DINOv2 ViT-S/14 features, the same data, the same frameskip of 5, and the same CEM/MPC search budget of 300 candidates, 30 elites, and 30 iterations (9,000 imagined rollouts per plan). Planning is performed over a horizon of 5 model steps, each corresponding to 5 environment steps. Both methods are evaluated on 50 goals from the validation set that are reachable in 25 environment steps. An episode counts as a success when the T and the pusher both end up within a fixed distance of the goal pose. On this task DINO-WM is already near its ceiling, so the main question here is whether KWM can match its planning accuracy with a much smaller state before moving on to partially observed Push-T, where persistent memory should actually matter. Results below are for `kwm_patch` ([see here](#frozen-target-grounding-multimodal-observation-decoding)), as `kwm_lp` ([see here](#learned-target-grounding-rdmreg-collapse-prevention)) has not yet been implemented.
 
-Table 1 reports planning success under both open-loop execution (planning once from the initial state and executing the full 5-chunk sequence) and receding-horizon MPC (executing each 5-chunk plan and replanning up to 4 times—100 environment steps—if the goal is not yet reached; along the way, KWM runs a predict-correct update on its belief after every executed action chunk, whereas DINO-WM restarts each replan from the single latest frame).
+Table 1 reports planning success under both open-loop execution (planning once from the initial state and executing the full 5-chunk sequence) and receding-horizon MPC (executing each 5-chunk plan over up to 4 planning cycles—100 environment steps total—if the goal is not yet reached; along the way, KWM runs a predict-correct update on its belief after every executed action chunk, whereas DINO-WM restarts each replan from the single latest frame).
 
 <div class="caption table-caption">
     Table 1. Planning success on 50 fully observed Push-T goals under open-loop execution and receding-horizon MPC.
@@ -374,19 +374,11 @@ Where the compact belief pays off immediately is planning efficiency. Table 2 co
 </table>
 </div>
 
-Even with DINO-WM heavily optimized via `bfloat16`, `torch.compile`, block-sparse FlexAttention, and prefix KV caching, `kwm_patch` plans **~28× faster** (1.77 s vs. 49.84 s per plan, or 0.197 ms vs. 5.537 ms per imagined 5-step rollout) with **~39% fewer trainable parameters** (12.2M vs. 20.1M). The speedup exceeds the ~18.4× reduction in state tokens (32 knowledge tokens vs. 588 patch tokens across DINO-WM's 3-frame history) because transformer self-attention scales quadratically with token count, and `kwm_patch` rolls only its 32 knowledge tokens through intermediate prediction steps, invoking the multimodal decoder $$\mathcal{D}$$ only once at the terminal horizon step $$\hat{\mathbf{K}}_{t+H}$$. Bringing a full 9,000-rollout CEM plan down from nearly 50 seconds to under 2 seconds on a mid-range consumer GPU makes receding-horizon MPC dramatically more practical—and `kwm_lp` should trim planning cost further once $$\mathcal{D}$$ is replaced by the lightweight head $$\mathcal{H}$$.
+Even with DINO-WM heavily optimized via `bfloat16`, `torch.compile`, block-sparse FlexAttention, and prefix KV caching, `kwm_patch` plans **~28× faster** (1.77 s vs. 49.84 s per plan, or 0.197 ms vs. 5.537 ms per imagined 5-step rollout) with **~39% fewer trainable parameters** (12.2M vs. 20.1M). The speedup exceeds the ~18.4× reduction in state tokens (32 knowledge tokens vs. 588 patch tokens across DINO-WM's 3-frame history) because transformer self-attention scales quadratically with token count, and `kwm_patch` rolls only its 32 knowledge tokens through intermediate prediction steps, invoking the multimodal decoder $$\mathcal{D}$$ only once at the terminal horizon step $$\hat{\mathbf{K}}_{t+H}$$.
 
-The Push-T environment runs at 10 Hz, so a 25-step plan spans 2.5 s of execution time. At 1.77 s per plan on a mid-range consumer GPU, `kwm_patch` is already fast enough for real-time operation when executing the full 5-chunk plan per replan (replanning after every single 0.5 s chunk would require a smaller CEM budget, faster hardware, or the decoder-free `kwm_lp` head).
+The Push-T environment runs at 10 Hz, so a 25-step plan spans 2.5 s of execution time. Bringing a full 9,000-rollout CEM plan down from nearly 50 s to 1.77 s on a mid-range consumer GPU means `kwm_patch` is already fast enough for real-time operation when executing the full 5-chunk plan per replan—and replanning after every single 0.5 s chunk should come within reach with a smaller CEM budget, faster hardware, or the decoder-free `kwm_lp` head $$\mathcal{H}$$.
 
-Below, Fig. 10 shows four representative open-loop Push-T trajectories comparing DINO-WM and `kwm_patch` side-by-side against the target goal state. MPC trajectories are omitted here, as replanning does not change the outcome on any of these four examples. From top to bottom, the figure shows goals where both succeed, only `kwm_patch` succeeds, only DINO-WM succeeds, and both fail.
-
-Goal 47 highlights a DINO-WM failure next to a `kwm_patch` success: DINO-WM struggles to find a route around the T to push from below, while `kwm_patch` threads the narrow passage between the T and the edge of the board. This suggests stronger generalization from the more common, centered trajectories to trajectories occurring in the peripheral regions of the board.
-
-Conversely, Goal 12 is an example where `kwm_patch` fails while DINO-WM succeeds. Interestingly, the pusher does attempt the right upward push at the end, but the world model appears to have misjudged the extent of the T or the size of the pusher, causing it to nudge the T sideways rather than upward.
-
-In Goal 49, DINO-WM again struggles when it needs to operate near the outer regions of the board, while `kwm_patch` gets much closer to the goal state but runs out of time near the end.
-
-Somewhat surprisingly, in all failure cases shown, MPC replanning did not rescue the episode—even for `kwm_patch` on Goal 49, which ended quite close to success. This points to a shared failure mode affecting both approaches once a trajectory lands in an unfavorable configuration. Likely contributors include the myopic, terminal-only feature-space MSE cost (which penalizes temporarily moving away from the goal image to reposition the pusher around the T), local minima in CEM, and committing to all 5 chunks between replans; isolating the exact cause is left to future work.
+Fig. 10 shows four representative open-loop Push-T trajectories comparing DINO-WM and `kwm_patch` side-by-side against the target goal state. MPC trajectories are omitted here, as replanning does not change the outcome on any of these four examples.
 
 <div class="row text-center font-weight-bold mt-4">
   <div class="col-1"></div>
@@ -422,54 +414,38 @@ Somewhat surprisingly, in all failure cases shown, MPC replanning did not rescue
     Fig. 10. Open-loop Push-T planning trajectories for DINO-WM (left) and <code>kwm_patch</code> (middle) alongside the target goal state (right). From top to bottom: a goal where both succeed (Goal 07), only <code>kwm_patch</code> succeeds (Goal 47), only DINO-WM succeeds (Goal 12), and both fail (Goal 49).
 </div>
 
+Goal 47 highlights a DINO-WM failure next to a `kwm_patch` success: DINO-WM struggles to find a route around the T to push from below, while `kwm_patch` threads the narrow passage between the T and the edge of the board. This suggests stronger generalization from the more common, centered trajectories to trajectories occurring in the peripheral regions of the board.
+
+Conversely, Goal 12 is an example where `kwm_patch` fails while DINO-WM succeeds. Interestingly, the pusher does attempt the right upward push at the end, but the world model appears to have misjudged the extent of the T or the size of the pusher, causing it to nudge the T sideways rather than upward.
+
+In Goal 49, DINO-WM again struggles when it needs to operate near the outer regions of the board, while `kwm_patch` gets much closer to the goal state but runs out of time near the end.
+
+Somewhat surprisingly, in none of the failure cases shown did MPC replanning rescue the episode—even for `kwm_patch` on Goal 49, which ended quite close to success. This points to a shared failure mode affecting both approaches once a trajectory lands in an unfavorable configuration. Likely contributors include the myopic, terminal-only feature-space MSE cost (which penalizes temporarily moving away from the goal image to reposition the pusher around the T), local minima in CEM, and committing to all 5 chunks between replans; isolating the exact cause is left to future work.
+
 #### Token Redundancy and Effective Latent Size
 
 Diagnostic analysis of the trained `kwm_patch` model turns up a surprising finding: at any given timestep across held-out validation trajectories, the mean off-diagonal pairwise cosine similarity among the 32 knowledge tokens in $$\mathbf{K}_t$$ is approximately $$0.9999$$. In other words, the tokens do not specialize into distinct object or spatial slots—they stay nearly collinear throughout every episode.
 
-Under unit-RMS normalization (RMSNorm, $$d_K = 256$$), all knowledge tokens in $$\mathbf{K}_t$$ lie on the surface of a sphere of radius $$16$$. The cosine similarity between two vectors is just
+Under unit-RMS normalization (RMSNorm, $$d_K = 256$$), every knowledge token $$\mathbf{k}_t^i \in \mathbf{K}_t$$ lies on a sphere of radius $$\lVert \mathbf{k}_t^i \rVert_2 = \sqrt{d_K} = 16$$, so $$\langle \mathbf{k}_t^i, \mathbf{k}_t^j \rangle = d_K \cos\theta$$. By the law of cosines, the pairwise $$L_2$$ distance between two tokens is
 
 $$
-\cos \theta = \frac{<\mathbf{k}_i , \mathbf{k}_j>}{||\mathbf{k}_i||_2 \ ||\mathbf{k}_j||_2}.
+\left\lVert \mathbf{k}_t^i - \mathbf{k}_t^j \right\rVert_2 = \sqrt{\left\lVert \mathbf{k}_t^i \right\rVert_2^2 + \left\lVert \mathbf{k}_t^j \right\rVert_2^2 - 2\left\langle \mathbf{k}_t^i, \mathbf{k}_t^j \right\rangle} = \sqrt{2 d_K \left(1 - \cos\theta\right)}.
 $$
 
-That yields, in the case of the vectors lying on a sphere of radius 16, 
+Plugging in $$d_K = 256$$ and the mean cosine similarity $$\cos\theta \approx 0.9999$$ yields an RMS pairwise $$L_2$$ distance of roughly $$0.226$$ (which, by Jensen's inequality, is also an upper bound on the mean $$L_2$$ distance between tokens). By contrast, with the corrector's per-dimension training noise of $$\sigma = 0.05$$, the RMS $$L_2$$ norm of the noise added to each token during training is
 
 $$
-<\mathbf{k}_i , \mathbf{k}_j> = 256 \cos \theta.
+\sqrt{\mathbb{E}\left[\left\lVert \boldsymbol{\epsilon} \right\rVert_2^2\right]} = \sqrt{d_K}\,\sigma = 0.8
 $$
 
-Using the law of cosines we get the $$L_2$$ distance of
+(and two independently perturbed tokens differ by $$\sqrt{2} \times 0.8 \approx 1.13$$). Because any signal smaller than the training noise floor gets washed out during training, a validation-time separation of $$0.226 \ll 0.8$$ shows that `kwm_patch` is effectively compressing the entire Push-T state into the equivalent of a **single 256-dimensional vector** rather than 32 distinct tokens—while still matching DINO-WM's 588-token planning accuracy.
 
-$$
-|| \mathbf{k}_i - \mathbf{k}_j ||_2 = \sqrt{||\mathbf{k}_i||_2^2 + ||\mathbf{k}_j||_2^2 - 2<\mathbf{k}_i , \mathbf{k}_j>}
-$$
-
-which is just
-
-$$
-|| \mathbf{k}_i - \mathbf{k}_j ||_2 = \sqrt{512\left(1 - 1 \cos \theta\right)}
-$$
-
-in our case.
-
-By plugging in the cosine similarity value of $$0.9999$$ we get an expected $$L_2$$ distance on the order of $$0.226$$ between any two of the tokens in $$\mathbf{K}_t$$. 
-
-With our per dimension training noise standard deviation of $$\sigma=0.05$$, we can calculate the $$L_2$$ noise scale with
-
-$$
-n = \sqrt{d_K \sigma^2}
-$$
-
-to be $$0.8$$.
-
-We know that signal buried at or below the noise floor cannot reliably carry distinct information. Given that the expected distance between any two tokens in $$\mathbf{K_t}$$ of $$0.226$$ is less than the noise scale of $$0.8$$, it is clear that `kwm_patch` is effectively compressing the entire Push-T state into the equivalent of a **single 256-dimensional vector** rather than 32 distinct tokens, while still matching DINO-WM's 588-token planning accuracy. 
-
-There are two competing (and potentially mutual) explanations:
+There are two competing (and potentially complementary) explanations:
 
 1. **Task simplicity and extreme latent compactness.** Fully observed Push-T has only ~7 true state degrees of freedom (pusher position/velocity and T-block pose), which easily fit inside one 256-dimensional vector. If the task simply does not saturate a single token, KWM may be able to run with an even smaller latent (e.g., $$n_K \in \{1, 2, 4\}$$) on low-dimensional tasks, pushing planning speed well past the current ~28× speedup.
 2. **Permutation-equivariant attraction without intra-state diversity pressure.** Because $$\mathbf{K}_0$$ starts from i.i.d. random noise and both $$\mathcal{P}$$ and $$\mathcal{C}$$ are permutation-equivariant with no per-token repulsion or slot competition ($$\mathcal{L}_{\mathrm{var}}$$ enforces variance across the batch rather than across tokens within a single state), repeated attention updates can pull all tokens toward a shared attractor.
 
-Distinguishing between the two by sweeping $$n_K$$ down toward 1 on Push-T and testing whether specialization appears naturally on harder multi-object scenes is an immediate next step. If the issue seems to be that the current architecture or training method somehow precludes token specialization, some immediate steps could be to include variance losses on the tokens within a single $$\mathbf{K}_t$$ or to start with a learned $$\mathbf{K}_t$$, though the latter would likely cause issues with adding tokens if the current set saturates.
+Distinguishing between these two explanations—and testing symmetry-breaking fixes if needed—is an immediate next step ([see Future Work below](#latent-compactness-token-specialization-and-planning)).
 
 ### Future Work
 
@@ -481,18 +457,18 @@ The immediate next experiment is implementing and benchmarking `kwm_lp` ([descri
 
 #### Stochastic Transitions and Multi-World Planning
 
-Right now, $$\mathbf{K}_t$$ is a single deterministic state. When dynamics are genuinely uncertain—such as borderline contact angles where a block could rotate either way, or unseen objects behind an occluder—a deterministic predictor trained with an $$L_2$$ objective is forced to blur or average over distinct outcomes. A planned stochastic extension separates **continuous memory** ($$\mathbf{K}_t$$) from **discrete branching**: at each step, the predictor forms unordered sample slots $$\mathbf{Q}_{t+1}$$ from $$\hat{\mathbf{K}}_{t+1}$$ (via Slot Attention) and outputs prior categorical distributions $$\hat{\boldsymbol{\pi}}_{t+1}$$, while the corrector outputs posterior distributions $$\boldsymbol{\pi}_{t+1}$$ from $$\mathbf{O}_{t+1}$$. Discrete categorical sample tokens $$\mathbf{S}_{t+1}$$ are drawn from $$\boldsymbol{\pi}_{t+1}$$ in the real loop (or $$\hat{\boldsymbol{\pi}}_{t+1}$$ during imagination) and written into $$\hat{\mathbf{K}}_{t+1}$$ by a shared fold model $$\mathcal{F}$$ that never sees the observation. Pricing every bit via KL balancing between $$\boldsymbol{\pi}_{t+1}$$ and $$\hat{\boldsymbol{\pi}}_{t+1}$$ (as in Dreamer's RSSM) preserves the information bottleneck while enabling multi-world rollouts during planning, where each candidate action is scored across several coherent sampled futures rather than a single averaged trajectory.
+Right now, $$\mathbf{K}_t$$ is a single deterministic state. When dynamics are genuinely uncertain—such as borderline contact angles where a block could rotate either way, or unseen objects behind an occluder—a deterministic predictor trained with an $$L_2$$ objective is forced to blur or average over distinct outcomes. A planned stochastic extension separates **continuous memory** ($$\mathbf{K}_t$$) from **discrete branching**: at each step, the predictor forms unordered sample slots $$\mathbf{Q}_{t+1}$$ from $$\hat{\mathbf{K}}_{t+1}$$ (via Slot Attention) and outputs prior categorical distributions $$\hat{\boldsymbol{\pi}}_{t+1}$$, while the corrector outputs matching posterior distributions $$\boldsymbol{\pi}_{t+1}$$ conditioned on $$\mathbf{O}_{t+1}$$. Discrete categorical sample tokens $$\mathbf{S}_{t+1}$$ are drawn from $$\boldsymbol{\pi}_{t+1}$$ in the real loop (or $$\hat{\boldsymbol{\pi}}_{t+1}$$ during imagination) and written into $$\hat{\mathbf{K}}_{t+1}$$ by a shared fold model $$\mathcal{F}$$ that never sees the observation. Pricing every bit via KL balancing between $$\boldsymbol{\pi}_{t+1}$$ and $$\hat{\boldsymbol{\pi}}_{t+1}$$ (as in Dreamer's RSSM) preserves the information bottleneck while enabling multi-world rollouts during planning, where each candidate action is scored across several coherent sampled futures rather than a single averaged trajectory.
 
 #### A Dedicated World-Behavior State for Online System Identification
 
-Currently, slow or episode-constant properties that govern *how the world behaves*, such as surface friction, object mass, joint damping, actuator gains, or camera calibration, have no dedicated home. Either they are baked into the network weights and fail whenever physics varies across episodes, or they must live inside $$\mathbf{K}_t$$, where nothing structurally stops the predictor $$\mathcal{P}$$ from drifting or overwriting them mid-rollout. A promising extension is to split the belief into the dynamic scene state $$\mathbf{K}_t$$ ("where things are right now") and a separate **world-behavior state** $$\mathbf{W}_t$$ ("how this environment behaves") that is read-only to the predictor $$\mathcal{P}$$ and updated only by the corrector $$\mathcal{C}$$ (or a dedicated slow inference module reading prediction residuals over real transitions). Structurally preventing $$\mathcal{P}$$ from mutating $$\mathbf{W}_t$$ guarantees that inferred physical parameters stay constant throughout imagined planning rollouts, while letting the corrector infer hidden dynamics online whenever observations diverge from predictions, which is analogous to dual state-and-parameter estimation in adaptive filtering. All of this could also be extended to a stochastic variant, allowing planning over many potential world states.
+Currently, slow or episode-constant properties that govern *how the world behaves*, such as surface friction, object mass, joint damping, actuator gains, or camera calibration, have no dedicated home. Either they are baked into the network weights and fail whenever physics varies across episodes, or they must live inside $$\mathbf{K}_t$$, where nothing structurally stops the predictor $$\mathcal{P}$$ from drifting or overwriting them mid-rollout. A promising extension is to split the belief into the dynamic scene state $$\mathbf{K}_t$$ ("where things are right now") and a separate **world-behavior state** $$\mathbf{W}_t$$ ("how this environment behaves") that is read-only to the predictor $$\mathcal{P}$$ and updated only by the corrector $$\mathcal{C}$$ (or a dedicated slow inference module reading prediction residuals over real transitions). Structurally preventing $$\mathcal{P}$$ from mutating $$\mathbf{W}_t$$ guarantees that inferred physical parameters stay constant throughout imagined planning rollouts, while letting the corrector infer hidden dynamics online whenever observations diverge from predictions, which is analogous to dual state-and-parameter estimation in adaptive filtering. All of this could also be extended to a stochastic variant, allowing planning over many plausible environment dynamics (e.g., uncertain friction or mass).
 
 #### Latent Compactness, Token Specialization, and Planning
 
 Finally, two targeted follow-ups come straight out of the Push-T results:
 
-- **Compactness vs. specialization:** Sweeping $$n_K$$ down toward 1–4 tokens on Push-T will test how compact the belief can get before planning accuracy degrades, while moving to multi-object scenes will clarify whether token specialization emerges automatically once a single vector saturates or whether explicit symmetry breaking is required (such as learned initial token embeddings, competitive slot-style attention, or an intra-state token diversity penalty).
-- **MPC recovery and goal costs:** Investigating why MPC did not rescue the failure cases in Fig. 10 will be done by comparing per-chunk replanning against 5-chunk execution blocks, and by replacing myopic terminal feature-space MSE with a learned distance-to-goal/value head that can guide the planner through temporary detours around obstacles.
+- **Compactness vs. specialization:** Sweeping $$n_K$$ down toward 1–4 tokens on Push-T will test how compact the belief can get before planning accuracy degrades, while moving to multi-object scenes will clarify whether token specialization emerges automatically once a single vector saturates or whether explicit symmetry breaking is required—such as an intra-state token variance penalty within $$\mathbf{K}_t$$, competitive slot-style attention, or a learned initial state $$\mathbf{K}_0$$ (though learned initial tokens could complicate dynamically adding tokens if the current set saturates).
+- **MPC recovery and goal costs:** To understand why MPC did not rescue the failure cases in Fig. 10, I plan to compare per-chunk replanning against 5-chunk execution blocks and test replacing myopic terminal feature-space MSE with a learned distance-to-goal/value head that can guide the planner through temporary detours around obstacles.
 
 ### Time Notation
 
