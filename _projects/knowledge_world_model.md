@@ -21,6 +21,14 @@ related_publications: false
   }
 </style>
 
+<style>
+  .wm-table { margin: 0 auto; }
+  .wm-table th, .wm-table td { text-align: center; padding: 0.45rem 0.75rem; }
+  .wm-table .method { text-align: left; vertical-align: bottom; }
+  .wm-table .group-start { border-left: 1px solid var(--global-divider-color); }
+  .wm-table { border: 1px solid var(--global-divider-color); }
+</style>
+
 <div class="project-summary">
 <p><strong>What it is:</strong> An action-conditioned world model for robot planning that uses a Bayes/Kalman filter architecture to propagate a latent belief "knowledge" set.</p>
 <div class="row justify-content-sm-center">
@@ -258,10 +266,15 @@ Evaluating $$\mathcal{L}_{\mathrm{emb}}$$ only on predicted states $$\hat{\mathb
     The closed-loop filter model with the encode module for representation collapse prevention. Shows how gradients get to \(\mathcal{C}\) despite not being taken on \(\mathbf{K}\) directly.
 </div>
 
-All of that is not enough to stop $$\mathcal{E}$$ from collapsing. To prevent collapse, RDMReg (Rectified Distribution-Matching Regularization) is used. The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution, which is simply a zero-mean Laplace distribution where any negative samples are replaced with zeros. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something important happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero.
+All of that is not enough to stop $$\mathcal{E}$$ from collapsing. To prevent collapse, RDMReg (Rectified Distribution-Matching Regularization) is used. The embeddings are made non-negative with a ReLU-like output layer, and their distribution across a batch is pushed toward a fixed Rectified Laplace distribution, which is simply a zero-mean Laplace distribution where any negative samples are replaced with zeros. About half of each coordinate's mass sits exactly at zero, so the embeddings are sparse, and the heavy exponential tail lets a few coordinates fire strongly when something important happens, like the pusher making contact with the T. The parameters of the target distribution are fixed, not learned, otherwise it could just shrink to a point at zero. Below you can see a short animation showing the difference between a normal and rectified laplace distribution.
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> the target distribution. A Laplace density next to its rectified version (a point mass of 0.5 at zero plus the positive tail), possibly with the Gaussian and rectified Gaussian alongside for comparison.
+<div class="row justify-content-sm-center">
+    <div class="col-sm-10 mt-3 mt-md-0">
+        {% include video.liquid path="https://andrewmasker.com/technical-media/kwm/website/rectified_laplace.mp4" poster="https://andrewmasker.com/technical-media/kwm/website/rectified_laplace.png" title="Rectified Laplace" alt="A Laplace distribution collapsing into a rectified Laplace" class="img-fluid rounded z-depth-1" autoplay=true muted=true loop=true %}
+    </div>
+</div>
+<div class="caption">
+    Planning diagram using the encode model.
 </div>
 
 Matching distributions in high dimensions directly is hard, so RDMReg uses random one-dimensional projections. By the Cramér-Wold theorem, two distributions are the same if and only if all of their one-dimensional projections are the same. A fresh batch $$\mathbf{Y}$$ of samples is drawn from the target distribution each step, both it and the batch of embeddings $$\mathbf{E} = [\mathbf{e}_1, \dots, \mathbf{e}_B]^\top$$ are projected onto $$S$$ random unit directions $$\mathbf{u}_s$$, and for each direction, both the projected embeddings $$\mathbf{E}\mathbf{u}_s$$ and projected targets $$\mathbf{Y}\mathbf{u}_s$$ are sorted across the batch. In one dimension, sorting gives the optimal matching, so the mean squared difference between the sorted values is the exact 1D squared 2-Wasserstein distance; averaging across random directions yields a Monte Carlo estimate of the sliced squared 2-Wasserstein loss:
@@ -285,24 +298,104 @@ To keep the comparison against frozen-target grounding clean, the first `kwm_lp`
 
 ### Results
 
-The first benchmark is fully observed Push-T, compared against DINO-WM. Both models use the same frozen DINOv2 ViT-S/14 features, the same data, the same frameskip of 5, and the same CEM/MPC planner with DINO-WM's search budget (300 samples, 30 elites, 30 iterations, a horizon of 5 model steps), on 50 goals from the validation set that are reachable in 25 environment steps. An episode counts as a success when the T and the pusher both end up close enough to the goal pose. On this task DINO-WM is already near its ceiling, so the interesting question here is whether KWM can match it with a much smaller state, before moving on to a partially observed version of Push-T where a persistent belief should actually matter.
+The first benchmark is fully observed Push-T, compared against DINO-WM. Both models use the same frozen DINOv2 ViT-S/14 features, the same data, the same frameskip of 5, and the same CEM/MPC planner with DINO-WM's search budget (300 samples, 30 elites, 30 iterations, a horizon of 5 model steps, each of which is 5 environment steps), on 50 goals from the validation set that are reachable in 25 environment steps. An episode counts as a success when the T and the pusher both end up within some fixed distance to the goal pose. On this task DINO-WM is already near its ceiling, so the interesting question here is whether KWM can match it with a much smaller state, before moving on to a partially observed version of Push-T where a persistent belief should actually matter. Results are only shown for `kwm_patch` ([see here](#frozen-target-grounding-multimodal-observation-decoding)), as `kwm_lp` ([see here](#learned-target-grounding-rdmreg-collapse-prevention)) has not yet been implemented.
 
-[RESULTS: planning success, and anything else you want to report so far.]
 
-<div class="fig-todo">
-  <strong>Table/figure placeholder:</strong> planning success on fully observed Push-T for DINO-WM (released checkpoint and/or retrained) and KWM (patch grounding), with state size and planning time per step.
+<div class="caption">
+    Success rate on 50 planned trajectories.
+</div>
+<div style="overflow-x: auto;">
+<table class="wm-table">
+  <thead>
+    <tr>
+      <th rowspan="2" class="method">Method</th>
+      <th colspan="2" class="group-start">Open loop</th>
+      <th colspan="2" class="group-start">MPC</th>
+    </tr>
+    <tr>
+      <th class="group-start">Success (*/50)</th>
+      <th>Success rate</th>
+      <th class="group-start">Success (*/50)</th>
+      <th>Success rate</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="method">KWM_patch</td>
+      <td class="group-start">42</td><td>0.84</td>
+      <td class="group-start">43</td><td>0.86</td>
+    </tr>
+    <tr>
+      <td class="method">DinoWM</td>
+      <td class="group-start">42</td><td>0.84</td>
+      <td class="group-start">44</td><td>0.88</td>
+    </tr>
+  </tbody>
+</table>
 </div>
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> open-loop rollout error against horizon (visual and proprioception) for KWM and DINO-WM.
+<div class="caption">
+    Performance values for KWM_patch and DinoWM
+</div>
+<div style="overflow-x: auto;">
+<table class="wm-table">
+  <thead>
+    <tr>
+      <th rowspan="2" class="method">Method</th>
+    </tr>
+    <tr>
+      <th class="group-start">s / plan</th>
+      <th>ms / imagined rollout</th>
+      <th>Tok. per prediction step</th>
+      <th>Trainable Parameters</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="method">KWM_patch</td>
+      <td class="group-start">1.77</td><td>0.197</td><td>32</td><td>12.2M</td>
+    </tr>
+    <tr>
+      <td class="method">DinoWM</td>
+      <td class="group-start">49.84</td><td>5.537</td><td>588</td><td>20.1M</td>
+    </tr>
+  </tbody>
+</table>
 </div>
 
-<div class="fig-todo">
-  <strong>Figure placeholder:</strong> example planning episodes (side-by-side videos or GIFs of DINO-WM and KWM reaching the same goal).
-</div>
 
-<div class="fig-todo">
-  <strong>Figure placeholder (optional):</strong> diagnostics, e.g. correction size over an episode (large at the first step, small during smooth motion, spiking at contacts) and linear probes of T and pusher pose from \(\mathbf{K}\).
+<div class="row text-center font-weight-bold">
+  <div class="col-1"></div>
+  <div class="col">DinoWM</div>
+  <div class="col">KWM_patch</div>
+  <div class="col">Goal</div>
+</div>
+<div class="row align-items-center mt-2">
+  <div class="col-1 text-right font-weight-bold">Goal 07</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/dino_wm/goal07_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal07_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include figure.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal07_goal.png" class="img-fluid rounded" %}</div>
+</div>
+<div class="row align-items-center mt-2">
+  <div class="col-1 text-right font-weight-bold">Goal 47</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/dino_wm/goal47_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal47_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include figure.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal47_goal.png" class="img-fluid rounded" %}</div>
+</div>
+<div class="row align-items-center mt-2">
+  <div class="col-1 text-right font-weight-bold">Goal 12</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/dino_wm/goal12_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal12_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include figure.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal12_goal.png" class="img-fluid rounded" %}</div>
+</div>
+<div class="row align-items-center mt-2">
+  <div class="col-1 text-right font-weight-bold">Goal 49</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/dino_wm/goal49_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include video.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal49_open_loop.mp4" class="img-fluid rounded" autoplay=true loop=true muted=true %}</div>
+  <div class="col">{% include figure.liquid path="assets/img/projects/personal/knowledge_world_model/kwm_patch/goal49_goal.png" class="img-fluid rounded" %}</div>
+</div>
+<div class="caption">
+    Planned Push T for DinoWM (left) and KWM_Patch (middle) versus the goal state (right) showcasing goals where both succeeded, KWM_patch only succeeded, DinoWM only succeeded, and both failed from top to bottom. Planning was done open-loop. 
 </div>
 
 ### Time Notation
