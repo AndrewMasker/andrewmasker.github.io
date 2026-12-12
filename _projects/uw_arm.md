@@ -3,8 +3,8 @@ layout: page
 title: KNODE Underwater Arm
 description: learning the hydrodynamics of underwater robotic arms with knowledge-based neural ODEs
 img: assets/img/projects/academic/uw_arm_knode/comparison.png
-importance: 1
-category: academic
+importance: 3
+category: research
 related_publications: false
 ---
 

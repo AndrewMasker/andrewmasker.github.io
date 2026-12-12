@@ -4,7 +4,7 @@ title: Neural Optical Flow
 description: a neural implicit optical flow methodology
 img: assets/img/projects/academic/neural_optical_flow/nof.png
 importance: 2
-category: academic
+category: research
 related_publications: true
 ---
 
