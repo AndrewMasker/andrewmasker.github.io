@@ -4,7 +4,7 @@ title: Projects
 permalink: /projects/
 nav: true
 nav_order: 2
-display_categories: [academic, personal]
+display_categories: [research, engineering]
 horizontal: false
 ---
 

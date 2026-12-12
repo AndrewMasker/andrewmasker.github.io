@@ -4,7 +4,7 @@ title: Knowledge World Model
 description: a JEPA-like latent belief world model
 img: assets/img/projects/personal/knowledge_world_model/kwm_patch/goal07_open_loop.gif
 importance: 1
-category: personal
+category: research
 related_publications: false
 ---
 
