@@ -3,7 +3,7 @@ layout: page
 title: LMM Metal 3D Printer
 description: a low-cost lithography-based metal manufacturing printer (work in progress)
 img: assets/img/projects/personal/lmm_printer/thumbnail.png
-importance: 1
+importance: 2
 category: personal
 related_publications: false
 ---

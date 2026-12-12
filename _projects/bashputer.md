@@ -1,9 +1,9 @@
 ---
 layout: page
 title: Bashputer
-description: a 64-bit computer and its assembly language, built entirely in Bash
+description: a 64-bit virtual computer and its assembly language, built entirely in Bash
 img: assets/img/projects/personal/bashputer/Maze.gif
-importance: 2
+importance: 3
 category: personal
 related_publications: false
 ---
