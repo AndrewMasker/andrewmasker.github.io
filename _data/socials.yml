@@ -7,5 +7,6 @@ cv_resume: # the CV/Resume page, which shows both PDFs; a custom social so it ge
   url: /cv/
 email: andrewimasker@gmail.com # your email address
 github_username: AndrewMasker # your GitHub user name
+linkedin_username: andrewmasker # your LinkedIn user name
 scholar_userid: mtT5xeQAAAAJ # your Google Scholar ID (the user= part of your profile URL)
 # orcid_id: # your ORCID ID
