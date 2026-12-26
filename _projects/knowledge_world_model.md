@@ -134,7 +134,7 @@ related_publications: false
 <div class="caption">
     Open-loop Push-T comparison between DINO-WM (left), <code>kwm_patch</code> (middle), and the target goal state (right). Both reach the goal while <code>kwm_patch</code> plans ~28× faster on an RTX 3060.
 </div>
-<p><strong>What I did:</strong> I designed the method, composed of a prediction model and a correction model that work together to roll forward a set of knowledge tokens for planning. I built it in PyTorch, taking frozen DINOv2 visual features and robot proprioception as observations. I also ported DINO-WM from its released code as a baseline and wrote a shared cross-entropy method (CEM) / model-predictive control (MPC) planner, so both models plan with the same search settings on Push-T. Trained on a single NVIDIA RTX 3060, <code>kwm_patch</code> matches DINO-WM's 84% open-loop success rate (42/50) and reaches 86% vs. 88% in MPC (43/50 vs. 44/50) on fully observed Push-T, while planning ~28× faster (1.77 s vs. 49.84 s per plan) with a 32-token state instead of DINO-WM's 588 patch tokens (3 frames of 196 patches). Next I'm testing a learned-target grounding loss (<code>kwm_lp</code>) and moving to occluded Push-T, where keeping a persistent belief over time should matter most.</p>
+<p><strong>What I did:</strong> I designed the method, composed of a prediction model and a correction model that work together to roll forward a set of knowledge tokens for planning. I built it in PyTorch, taking frozen DINOv2 visual features and robot proprioception as observations. I also ported DINO-WM from its released code as a baseline and evaluated both models with a shared cross-entropy method (CEM) and model-predictive control (MPC) planner under identical search settings on Push-T. Trained on a single NVIDIA RTX 3060, <code>kwm_patch</code> matches DINO-WM on fully observed Push-T, reaching 84% open-loop and 86% MPC with 32 tokens versus DINO-WM's 84% and 88% (a one-episode difference on 50 goals, within noise). At the same time, it plans ~28× faster at 1.77 s per plan instead of 49.84 s. A single-token ablation (<code>n_K = 1</code>) matches DINO-WM exactly at 84% open-loop and 88% MPC while planning ~50× faster at 0.99 s per plan. Next, I am testing a learned-target grounding loss (<code>kwm_lp</code>) and occluded Push-T, where persistent memory should matter most.</p>
 <p><strong>Links:</strong> <a href="https://github.com/AndrewMasker/K-WM">Code (GitHub)</a></p>
 </div>
 
@@ -318,10 +318,10 @@ This design has two clear trade-offs. First, because the visual targets are a fi
 
 The first benchmark is fully observed Push-T, compared against DINO-WM's released checkpoint. Both models use the exact same frozen DINOv2 ViT-S/14 features, the same dataset (`pusht_noise`), the same frameskip of 5, and the same CEM/MPC search budget of 300 candidates, 30 elites, and 30 iterations (9,000 imagined 5-step rollouts per plan). Both are evaluated on the same 50 validation goals reachable in 25 environment steps (5 model steps). An episode succeeds when the joint 4D Euclidean position error across the pusher and T-block is below 20 px (on the 512×512 board) and the T-block orientation error is below 20° ($$\pi/9$$). Because DINO-WM is already near its ceiling on fully observed Push-T, the goal of this parity check is to verify whether KWM matches its planning accuracy with a much smaller state before moving to occluded scenes where persistent memory should separate the two.
 
-Table 1 reports planning success under open-loop execution (planning once from the initial state and executing all 5 model steps) and receding-horizon MPC (up to 4 planning cycles, or 100 environment steps total). Both models run through the shared CEM/MPC planner: after each executed model step, KWM runs a predict-correct update on its persistent belief, while DINO-WM updates its sliding 3-frame observation window (these DINO-WM results also match our reproduction using its original planner, which restarts each replan from the single latest frame).
+Table 1 compares the default 32-token `kwm_patch` model, a single-token ablation ($$n_K = 1$$, motivated by the [token redundancy analysis below](#token-redundancy-and-effective-latent-size)), and DINO-WM's released checkpoint (`model_latest.pth`). Two protocols are reported: open-loop planning executes one 5-step plan from the start state, while receding-horizon MPC replans up to 4 times for 100 environment steps total. For every trained `kwm_patch` run, the checkpoint with the lowest offline validation loss (`best.pt`) is evaluated. All models use the same CEM/MPC planner: after each executed step, KWM updates its persistent belief with a predict-correct step, while DINO-WM updates its sliding 3-frame window. These DINO-WM scores also match a reproduction using its original planner.
 
 <div class="caption table-caption">
-    Table 1. Planning success on 50 fully observed Push-T validation goals (single training seed) under open-loop execution and capped receding-horizon MPC.
+    Table 1. Planning success on 50 fully observed Push-T validation goals (single training seed) under open-loop execution and receding-horizon MPC. Trained <code>kwm_patch</code> models use the lowest-validation-loss checkpoint (<code>best.pt</code>); DINO-WM uses its released checkpoint.
 </div>
 <div class="wm-table-wrap">
 <table class="wm-table">
@@ -340,9 +340,14 @@ Table 1 reports planning success under open-loop execution (planning once from t
   </thead>
   <tbody>
     <tr>
-      <td class="method"><code>kwm_patch</code></td>
+      <td class="method"><code>kwm_patch</code> (\(n_K = 32\))</td>
       <td class="group-start">42</td><td>84%</td>
       <td class="group-start">43</td><td>86%</td>
+    </tr>
+    <tr>
+      <td class="method"><code>kwm_patch</code> (\(n_K = 1\))</td>
+      <td class="group-start">42</td><td>84%</td>
+      <td class="group-start">44</td><td>88%</td>
     </tr>
     <tr>
       <td class="method">DINO-WM</td>
@@ -353,9 +358,11 @@ Table 1 reports planning success under open-loop execution (planning once from t
 </table>
 </div>
 
-`kwm_patch` matches DINO-WM's open-loop success rate exactly (42/50, 84%) and lands within a single episode in MPC (43/50 vs. 44/50, 86% vs. 88%—well within single-seed variance on 50 binary trials; multi-seed runs and continuous state-error breakdowns are planned for the full benchmark). This confirms that compressing the scene into an unordered set of 32 knowledge tokens preserves the spatial and contact information required for accurate multi-step planning on Push-T.
+On open-loop planning, both `kwm_patch` models match DINO-WM at 42/50 (84%). In MPC, the 32-token model solves 43/50 (86%) compared to 44/50 (88%) for DINO-WM and the single-token ablation. On 50 binary trials, a one-episode difference is well within statistical noise: at 88% success, one standard error is about ±4.6%, or roughly 2.3 episodes, so being off by a single episode is effectively the same performance. Multi-seed runs and continuous state-error breakdowns are planned for the full benchmark. Matching DINO-WM with the single-token ablation confirms that a single 256-dimensional token is enough to hold the spatial and contact information needed for multi-step Push-T planning.
 
-Where the compact belief pays off immediately is planning efficiency. Table 2 compares planning wall-clock time, state size, and trainable parameter count on a single consumer **NVIDIA RTX 3060** under the repository's default performance settings (`bfloat16` autocast with TF32 for remaining `fp32` matmuls while norms, softmax, losses, and CEM statistics stay in `fp32`; `torch.compile` in `default` mode on the transformer stacks; batched candidate rollouts with `rollout_batch_size=150` and vectorized cross-goal CEM batching; fused SDPA in `kwm_patch`; and block-sparse FlexAttention plus prefix KV caching and final-layer query trimming across DINO-WM's 3-frame history window).
+Using the lowest-validation-loss checkpoint (`best.pt`) consistently across trained runs ensures a fair comparison without tuning on the planning benchmark. For the 32-token model, `best.pt` and the final checkpoint (`last.pt`) perform identically on planning. For the single-token ablation, `last.pt` performed marginally worse than `best.pt`. The small gap could simply be evaluation noise on 50 goals, though it may also hint that multiple tokens provide mild implicit regularization during training, or that a single token is slightly easier to overfit once training passes its validation minimum.
+
+Where the compact belief pays off immediately is planning efficiency. Table 2 compares planning runtime, state size, and trainable parameter count on a single consumer **NVIDIA RTX 3060** using the repository's default performance settings. Both models run with `bfloat16` autocast, `torch.compile`, batched candidate rollouts (`rollout_batch_size=150`), and vectorized cross-goal CEM batching; `kwm_patch` uses fused SDPA, while DINO-WM adds block-sparse FlexAttention, prefix KV caching, and final-layer query trimming over its 3-frame history window.
 
 <div class="caption table-caption">
     Table 2. Planning runtime, prediction state size, and trainable parameters on a single NVIDIA RTX 3060 under default performance settings (9,000 imagined 5-step rollouts per plan).
@@ -373,8 +380,12 @@ Where the compact belief pays off immediately is planning efficiency. Table 2 co
   </thead>
   <tbody>
     <tr>
-      <td class="method"><code>kwm_patch</code></td>
+      <td class="method"><code>kwm_patch</code> (\(n_K = 32\))</td>
       <td class="group-start">1.77</td><td>0.197</td><td>32</td><td>12.2M</td>
+    </tr>
+    <tr>
+      <td class="method"><code>kwm_patch</code> (\(n_K = 1\))</td>
+      <td class="group-start">0.99</td><td>0.110</td><td>1</td><td>12.2M</td>
     </tr>
     <tr>
       <td class="method">DINO-WM</td>
@@ -384,11 +395,13 @@ Where the compact belief pays off immediately is planning efficiency. Table 2 co
 </table>
 </div>
 
-Even with DINO-WM heavily optimized via `bfloat16`, `torch.compile`, block-sparse FlexAttention, prefix KV caching, and final-layer query trimming, `kwm_patch` plans **~28× faster** (1.77 s vs. 49.84 s per plan, or 0.197 ms vs. 5.537 ms per imagined 5-step rollout) with **~39% fewer trainable parameters** (12.2M vs. 20.1M). The speedup exceeds the ~18.4× reduction in state tokens (32 knowledge tokens vs. 588 patch tokens across DINO-WM's 3-frame history) because self-attention scales quadratically with token count, and `kwm_patch` rolls only its 32 knowledge tokens through intermediate prediction steps, invoking the multimodal decoder $$\mathcal{D}$$ only once at the terminal horizon step $$\hat{\mathbf{K}}_{t+H}$$.
+Even with DINO-WM heavily optimized, default `kwm_patch` ($$n_K = 32$$) plans **~28× faster** at 1.77 s vs. 49.84 s per plan, with **~39% fewer trainable parameters** (12.2M vs. 20.1M). The speedup exceeds the ~18.4× reduction from 588 patch tokens to 32 knowledge tokens because self-attention scales quadratically with token count, and `kwm_patch` only invokes its decoder $$\mathcal{D}$$ once at the terminal horizon step $$\hat{\mathbf{K}}_{t+H}$$.
 
-Because Push-T runs at 10 Hz, a 25-step plan spans 2.5 s of execution time. Bringing a full 9,000-rollout CEM plan down from nearly 50 s to 1.77 s on a mid-range consumer GPU means `kwm_patch` is already fast enough for real-time operation with pipelined replanning when executing a 5-step plan per replan, and replanning after every 0.5 s model step comes within reach with a smaller CEM budget, faster hardware, or the decoder-free `kwm_lp` head $$\mathcal{H}$$.
+Dropping to $$n_K = 1$$ brings planning time under one second at **0.99 s per plan**, which is **~50× faster** than DINO-WM and **~1.8× faster** than $$n_K = 32$$. It uses the exact same 12.2M trainable parameters because the filter has no token-index embeddings. The gain from 32 tokens down to 1 is sublinear because the predictor still processes its $$n_A = 2$$ action tokens across 6 layers and the terminal decoder $$\mathcal{D}$$ still queries all 196 visual patches. Removing that fixed decoding cost is a main motivation for decoder-free `kwm_lp`.
 
-Fig. 7 shows four representative open-loop Push-T trajectories comparing DINO-WM and `kwm_patch` side by side against the target goal state. MPC trajectories are omitted here because replanning does not change the outcome on any of these four examples.
+Because Push-T runs at 10 Hz, a 25-step plan takes 2.5 s to execute. Cutting a 9,000-rollout CEM plan from nearly 50 s down to 1.77 s or 0.99 s on a mid-range GPU makes real-time pipelined replanning feasible when executing 5 model steps per replan. Replanning after every 0.5 s model step should also be reachable with a smaller CEM budget, faster hardware, or `kwm_lp`.
+
+Fig. 7 shows four representative open-loop Push-T trajectories comparing DINO-WM and default `kwm_patch` ($$n_K = 32$$) side by side against the target goal state. MPC trajectories are omitted here because replanning does not change the outcome on any of these four examples.
 
 <div class="pusht-grid">
   <div class="pusht-grid-corner"></div>
@@ -444,10 +457,10 @@ $$
 
 There are two competing (and potentially complementary) explanations:
 
-1. **Task simplicity and latent compactness.** Fully observed Push-T has only ~7 true state degrees of freedom (pusher position/velocity and T-block pose), which easily fit inside one 256-dimensional vector. If the task simply does not saturate a single token, KWM may be able to run with an even smaller latent (e.g., $$n_K \in \{1, 2, 4\}$$) on low-dimensional tasks, pushing planning speed well past the current ~28× speedup.
-2. **Permutation-equivariant attraction without intra-state diversity pressure.** Because $$\mathbf{K}_0$$ starts from i.i.d. random noise and both $$\mathcal{P}$$ and $$\mathcal{C}$$ are permutation-equivariant with no per-token repulsion or slot competition ($$\mathcal{L}_{\mathrm{var}}$$ enforces variance across the batch rather than across tokens within a single state), repeated attention updates can pull all tokens toward a shared attractor.
+1. **Task simplicity and latent compactness.** Fully observed Push-T has only ~7 true state degrees of freedom (pusher position/velocity and T-block pose), which fit easily inside one 256-dimensional vector. The $$n_K = 1$$ ablation in Tables 1 and 2 bears this out: a single token matches DINO-WM's 588-token planning accuracy while running ~50× faster at 0.99 s per plan.
+2. **Permutation-equivariant attraction without intra-state diversity pressure.** Both $$\mathcal{P}$$ and $$\mathcal{C}$$ are permutation-equivariant and start from i.i.d. random $$\mathbf{K}_0$$, with no per-token repulsion or slot competition; $$\mathcal{L}_{\mathrm{var}}$$ only enforces variance across the batch, not across tokens within one state. Repeated attention updates can therefore pull all tokens toward a shared attractor.
 
-Distinguishing between these two explanations—and testing symmetry-breaking fixes if needed—is an immediate next step ([see Future Work below](#latent-compactness-token-specialization-and-planning)).
+Even though one token already has enough capacity for Push-T, the small difference between `best.pt` and `last.pt` for $$n_K = 1$$ (while the 32-token model stays flat) leaves open whether multiple tokens offer mild implicit regularization, or whether the gap is just evaluation noise. More importantly, testing multi-object scenes where a single vector saturates will show whether token specialization emerges on its own or requires explicit symmetry breaking ([see Future Work below](#latent-compactness-token-specialization-and-planning)).
 
 ### Future Work
 
@@ -532,7 +545,7 @@ Currently, slow or episode-constant properties that govern *how the world behave
 
 Finally, two targeted follow-ups come straight out of the Push-T diagnostics:
 
-- **Compactness vs. specialization:** Sweeping $$n_K$$ down toward 1–4 tokens on Push-T will test how compact the belief can get before planning accuracy degrades, while moving to multi-object scenes will clarify whether token specialization emerges automatically once a single vector saturates or whether explicit symmetry breaking is required (such as an intra-state token variance penalty within $$\mathbf{K}_t$$, competitive slot-style attention, or a learned initial state $$\mathbf{K}_0$$).
+- **Compactness vs. specialization:** The single-token ablation already matches DINO-WM on Push-T, showing that one token is sufficient for this environment. Multi-seed runs across token counts will clarify whether having multiple tokens improves training stability, while moving to multi-object scenes will show whether token specialization emerges automatically once one vector saturates, or whether it needs explicit symmetry breaking such as an intra-state variance penalty, competitive slot attention, or a learned $$\mathbf{K}_0$$.
 - **MPC recovery and goal costs:** To understand why MPC did not rescue the failure cases in Fig. 7, I plan to compare per-chunk replanning against 5-chunk execution blocks and test replacing myopic terminal feature-space MSE with a learned distance-to-goal/value head that can guide the planner through temporary detours around obstacles.
 
 ### Time Notation
@@ -566,7 +579,7 @@ Table 3 summarizes the exact default architecture, training, and planning hyperp
   <tbody>
     <tr>
       <td>Belief state \(\mathbf{K}_t\)</td>
-      <td>\(n_K = 32\) tokens, \(d_K = 256\), parameter-free RMSNorm, per-head QK-Norm, <code>init_belief_steps = 3</code> on \(\mathbf{O}_0\)</td>
+      <td>\(n_K = 32\) tokens (with an \(n_K = 1\) ablation in Tables 1–2), \(d_K = 256\), parameter-free RMSNorm, per-head QK-Norm, <code>init_belief_steps = 3</code> on \(\mathbf{O}_0\)</td>
     </tr>
     <tr>
       <td>Observation &amp; actions</td>
@@ -610,4 +623,4 @@ Table 3 summarizes the exact default architecture, training, and planning hyperp
 
 ### Implementation
 
-This project is implemented in <a href="https://pytorch.org/">PyTorch</a> with <a href="https://hydra.cc/">Hydra</a> structured configs for models, data, planners, and evaluation suites. The predict-correct filter (`kwm_core`) is shared code, with each grounding variant built as a small package on top of it so swapping how $$\mathbf{K}$$ is grounded does not touch the filter or planner. DINO-WM was ported from its released code as a baseline (loading the released Push-T checkpoint), and both models plan through the same CEM/MPC planner using the same frozen DINOv2 encoder computed on the fly (with DINO-WM's results also verified against its ported original planner), ensuring differences in results come from the models rather than the evaluation pipeline. The code is available on <a href="https://github.com/AndrewMasker/K-WM">GitHub</a>.
+This project is implemented in <a href="https://pytorch.org/">PyTorch</a> with <a href="https://hydra.cc/">Hydra</a> structured configs for models, data, planners, and evaluation suites. The predict-correct filter (`kwm_core`) is shared code, with each grounding variant built as a small package on top of it so swapping how $$\mathbf{K}$$ is grounded does not touch the filter or planner. DINO-WM was ported from its released code as a baseline using the released Push-T checkpoint. Both models are evaluated through the same CEM/MPC planner with the same frozen DINOv2 encoder computed on the fly, and DINO-WM's scores were also verified against its ported original planner so differences come from the models rather than the evaluation pipeline. The code is available on <a href="https://github.com/AndrewMasker/K-WM">GitHub</a>.
